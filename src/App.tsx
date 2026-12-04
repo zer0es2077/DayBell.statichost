@@ -5,6 +5,7 @@ import {
   CalendarCheck2,
   CalendarDays,
   Loader2,
+  Mail,
   Moon,
   Plus,
   Settings,
@@ -12,6 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AiCatchUpModal } from './components/AiCatchUpModal';
 import { AlertCenterDrawer } from './components/AlertCenterDrawer';
 import { BagPage } from './components/BagPage';
 import { CalendarPage, type ScheduleSubView } from './components/CalendarPage';
@@ -55,6 +57,7 @@ import {
   type LibrusServerStatus,
 } from './services/librusAutoSync';
 import type {
+  AiCatchUpDigest,
   AppLanguage,
   AppNotification,
   CustomPackingItem,
@@ -63,6 +66,7 @@ import type {
   DigestAnalysis,
   ExamSharedNote,
   HomeworkItem,
+  MessageConvertDraft,
   ImportBatchResult,
   LessonSlot,
   LibrusSyncDiffSummary,
@@ -82,6 +86,10 @@ import type {
 } from './types';
 import { tr } from './utils/i18n';
 import { formatSyncDiffSummary, smartMergeLibrusSync } from './utils/librusSmartMerge';
+import {
+  buildOwnAiMessagesDigestPrompt,
+  getMessagesAfterLastRead,
+} from './utils/messageLinker';
 import {
   DEFAULT_PACKING_STEPS,
   DEFAULT_SUBJECT_KITS,
@@ -188,7 +196,9 @@ export default function App() {
         ? raw.feedDate
         : today;
     const subView: ScheduleSubView =
-      raw?.scheduleSubView === 'month' || raw?.scheduleSubView === 'upcoming'
+      raw?.scheduleSubView === 'month' ||
+      raw?.scheduleSubView === 'upcoming' ||
+      raw?.scheduleSubView === 'notices'
         ? raw.scheduleSubView
         : 'week';
     return { page, restoredFeedDate, subView };
@@ -264,7 +274,16 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [quickAddSheetOpen, setQuickAddSheetOpen] = useState(false);
   const [quickAddInitialKind, setQuickAddInitialKind] = useState<WizardKind | null>(null);
+  const [quickAddDraft, setQuickAddDraft] = useState<MessageConvertDraft | null>(null);
   const [activeNotesTestId, setActiveNotesTestId] = useState<string | null>(null);
+  const [lastAiCatchUpDigest, setLastAiCatchUpDigest] = useState<AiCatchUpDigest | null>(() =>
+    readStorage<AiCatchUpDigest | null>('daybell_ai_catchup_v1', null),
+  );
+  const [aiCatchUpModal, setAiCatchUpModal] = useState<{
+    open: boolean;
+    mode: 'paste' | 'summary';
+    targetMessageIds: string[];
+  }>({ open: false, mode: 'paste', targetMessageIds: [] });
 
   const [settings, setSettings] = useState<UserSettings>(() => {
     const saved = readStorage<Partial<UserSettings>>('librus_pack_settings_v1', {});
@@ -390,6 +409,7 @@ export default function App() {
 
   const openQuickAdd = useCallback((initialKind?: WizardKind) => {
     setQuickActionSheetOpen(false);
+    setQuickAddDraft(null);
     setQuickAddInitialKind(initialKind ?? null);
     setQuickAddSheetOpen(true);
   }, []);
@@ -397,6 +417,15 @@ export default function App() {
   const closeQuickAdd = useCallback(() => {
     setQuickAddSheetOpen(false);
     setQuickAddInitialKind(null);
+    setQuickAddDraft(null);
+  }, []);
+
+  const handleConvertMessageToDraft = useCallback((draft: MessageConvertDraft) => {
+    setMessagesSheetOpen(false);
+    setQuickActionSheetOpen(false);
+    setQuickAddInitialKind(null);
+    setQuickAddDraft(draft);
+    setQuickAddSheetOpen(true);
   }, []);
 
   const openSyncPanel = useCallback(() => {
@@ -930,7 +959,10 @@ export default function App() {
     [todayShortCards],
   );
   const unreadAlertsCount = notifications.filter((n) => !n.read).length;
-  const unreadMessagesCount = workspace?.messages.length ?? 0;
+  const unreadMessagesCount = useMemo(
+    () => (workspace?.messages ?? []).filter((m) => !m.dismissed && m.unread !== false).length,
+    [workspace?.messages],
+  );
 
   const updateWorkspace = (updater: (prev: LibrusWorkspaceData) => LibrusWorkspaceData) => {
     setWorkspace((prev) => {
@@ -941,6 +973,234 @@ export default function App() {
       };
     });
   };
+
+  useEffect(() => {
+    try {
+      if (lastAiCatchUpDigest) {
+        window.localStorage.setItem('daybell_ai_catchup_v1', JSON.stringify(lastAiCatchUpDigest));
+      } else {
+        window.localStorage.removeItem('daybell_ai_catchup_v1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [lastAiCatchUpDigest]);
+
+  const handleToggleMessageRead = useCallback((messageId: string, unread: boolean) => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) => (m.id === messageId ? { ...m, unread } : m)),
+    }));
+  }, []);
+
+  const handleToggleMessageDismissed = useCallback((messageId: string, dismissed: boolean) => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) =>
+        m.id === messageId ? { ...m, dismissed, unread: dismissed ? false : m.unread } : m,
+      ),
+    }));
+  }, []);
+
+  const handleMarkAllMessagesRead = useCallback(() => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      messages: prev.messages.map((m) => (m.dismissed ? m : { ...m, unread: false })),
+    }));
+  }, []);
+
+  const handleAddManualMessage = useCallback((msg: Omit<SchoolMessage, 'id' | 'source'>) => {
+    const created: SchoolMessage = {
+      ...msg,
+      id: `man-msg-${Date.now()}`,
+      source: 'manual',
+    };
+    updateWorkspace((prev) => ({ ...prev, messages: [created, ...prev.messages] }));
+  }, []);
+
+  const handleOpenAiCatchUpPaste = useCallback((targetMessageIds: string[]) => {
+    setAiCatchUpModal({ open: true, mode: 'paste', targetMessageIds });
+  }, []);
+
+  const handleOpenLastAiSummary = useCallback(() => {
+    if (!lastAiCatchUpDigest) return;
+    setAiCatchUpModal({ open: true, mode: 'summary', targetMessageIds: [] });
+  }, [lastAiCatchUpDigest]);
+
+  const handleCopyAiCatchUpPromptAgain = useCallback(() => {
+    const msgs = workspace?.messages ?? [];
+    const target = getMessagesAfterLastRead(msgs);
+    const chosen = target.length > 0 ? target : msgs.filter((m) => !m.dismissed).slice(0, 5);
+    if (chosen.length === 0) return;
+    const subjects = Array.from(
+      new Set((workspace?.timetable ?? []).map((l) => l.subject.trim()).filter(Boolean)),
+    );
+    const prompt = buildOwnAiMessagesDigestPrompt({
+      messages: chosen,
+      timetableSubjects: subjects,
+      todayYmd,
+      lang,
+    });
+    void navigator.clipboard?.writeText(prompt);
+  }, [workspace?.messages, workspace?.timetable, todayYmd, lang]);
+
+  const handleCommitAiCatchUpDigest = useCallback(
+    (payload: {
+      digest: AiCatchUpDigest;
+      selectedTestIndices: number[];
+      selectedHomeworkIndices: number[];
+      selectedTaskIndices: number[];
+      selectedExemptionIndices: number[];
+      markProcessedRead: boolean;
+    }) => {
+      const {
+        digest: incomingDigest,
+        selectedTestIndices,
+        selectedHomeworkIndices,
+        selectedTaskIndices,
+        selectedExemptionIndices,
+        markProcessedRead,
+      } = payload;
+
+      setLastAiCatchUpDigest(incomingDigest);
+
+      let addedTests = 0;
+      let addedHomework = 0;
+      let addedTasks = 0;
+      let addedExemptions = 0;
+
+      const normKey = (s: string | undefined) => (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const nowStamp = Date.now();
+
+      updateWorkspace((prev) => {
+        const nextTests = [...prev.tests];
+        const existingTestKeys = new Set(
+          nextTests.map((t) => `${t.date}|${normKey(t.subject)}|${normKey(t.title).slice(0, 50)}`),
+        );
+        selectedTestIndices.forEach((idx, offset) => {
+          const draft = incomingDigest.tests[idx];
+          if (!draft) return;
+          const key = `${draft.date}|${normKey(draft.subject)}|${normKey(draft.title).slice(0, 50)}`;
+          if (existingTestKeys.has(key)) return;
+          existingTestKeys.add(key);
+          addedTests += 1;
+          nextTests.push({
+            id: `ai-digest-test-${nowStamp}-${offset}`,
+            date: draft.date,
+            subject: draft.subject,
+            category: draft.category || 'Sprawdzian',
+            title: draft.title,
+            description: draft.description || draft.title,
+            teacher: '',
+            source: 'ai-message',
+          });
+        });
+
+        const nextHomework = [...prev.homework];
+        const existingHwKeys = new Set(
+          nextHomework.map((h) => `${h.dueDate}|${normKey(h.subject)}|${normKey(h.title).slice(0, 50)}`),
+        );
+        selectedHomeworkIndices.forEach((idx, offset) => {
+          const draft = incomingDigest.homework[idx];
+          if (!draft) return;
+          const key = `${draft.dueDate}|${normKey(draft.subject)}|${normKey(draft.title).slice(0, 50)}`;
+          if (existingHwKeys.has(key)) return;
+          existingHwKeys.add(key);
+          addedHomework += 1;
+          nextHomework.unshift({
+            id: `ai-digest-hw-${nowStamp}-${offset}`,
+            subject: draft.subject,
+            dueDate: draft.dueDate,
+            title: draft.title,
+            notes: draft.notes,
+            neededSupplies: draft.neededSupplies ?? [],
+            completed: false,
+            source: 'ai-command',
+          });
+        });
+
+        const nextTasks = [...prev.oneOffTasks];
+        const existingTaskKeys = new Set(
+          nextTasks.map((t) => `${t.deadlineDate}|${normKey(t.title).slice(0, 50)}`),
+        );
+        selectedTaskIndices.forEach((idx, offset) => {
+          const draft = incomingDigest.tasks[idx];
+          if (!draft) return;
+          const key = `${draft.deadlineDate}|${normKey(draft.title).slice(0, 50)}`;
+          if (existingTaskKeys.has(key)) return;
+          existingTaskKeys.add(key);
+          addedTasks += 1;
+          nextTasks.unshift({
+            id: `ai-digest-task-${nowStamp}-${offset}`,
+            title: draft.title,
+            notes: draft.notes,
+            priority: draft.priority,
+            location: draft.location,
+            beforeSubject: draft.beforeSubject,
+            deadlineDate: draft.deadlineDate,
+            targetDate: draft.targetDate,
+            completed: false,
+            naturalSource: 'Own-AI Catch-Up',
+          });
+        });
+
+        const nextExemptions = [...prev.exemptions];
+        const existingExKeys = new Set(
+          nextExemptions.map(
+            (e) => `${e.date}|${e.kind}|${normKey(e.subject || e.itemLabel || e.reason).slice(0, 40)}`,
+          ),
+        );
+        selectedExemptionIndices.forEach((idx, offset) => {
+          const draft = incomingDigest.exemptions[idx];
+          if (!draft) return;
+          const key = `${draft.date}|${draft.kind}|${normKey(draft.subject || draft.itemLabel || draft.reason).slice(0, 40)}`;
+          if (existingExKeys.has(key)) return;
+          existingExKeys.add(key);
+          addedExemptions += 1;
+          nextExemptions.unshift({
+            id: `ai-digest-ex-${nowStamp}-${offset}`,
+            date: draft.date,
+            kind: draft.kind,
+            subject: draft.subject,
+            itemLabel: draft.itemLabel,
+            customDismissalTime: draft.customDismissalTime,
+            reason: draft.reason,
+          });
+        });
+
+        const readIdSet = markProcessedRead ? new Set(incomingDigest.processedMessageIds) : null;
+        const nextMessages = readIdSet
+          ? prev.messages.map((m) => (readIdSet.has(m.id) ? { ...m, unread: false } : m))
+          : prev.messages;
+
+        return {
+          ...prev,
+          tests: nextTests.sort((a, b) => a.date.localeCompare(b.date)),
+          homework: nextHomework,
+          oneOffTasks: nextTasks,
+          exemptions: nextExemptions,
+          messages: nextMessages,
+        };
+      });
+
+      const totalAdded = addedTests + addedHomework + addedTasks + addedExemptions;
+      showToast(
+        tr(lang, 'Skrót AI zapisany', 'AI Catch-Up Applied'),
+        totalAdded > 0
+          ? tr(
+              lang,
+              `Dodano ${totalAdded} wpisów do kalendarza i zapisano podsumowanie.`,
+              `Added ${totalAdded} item${totalAdded === 1 ? '' : 's'} to your calendar and saved the summary.`,
+            )
+          : tr(
+              lang,
+              'Podsumowanie zapisane. Możesz do niego wrócić w dowolnym momencie.',
+              'Summary saved. You can reopen it anytime from Messages.',
+            ),
+      );
+    },
+    [lang, showToast],
+  );
 
   const personalStats = useMemo(
     () => ({
@@ -2276,6 +2536,20 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setMessagesSheetOpen(true)}
+            aria-label={tr(lang, 'Otwórz wiadomości i ogłoszenia', 'Open messages and notices')}
+            className="relative h-10 px-3 inline-flex items-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+          >
+            <Mail className="h-4 w-4" />
+            {unreadMessagesCount > 0 && (
+              <span className="font-mono text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                {unreadMessagesCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setAlertsOpen(true)}
             aria-label={tr(lang, 'Otwórz centrum alertów', 'Open alert center')}
             className="relative h-10 px-3 inline-flex items-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
@@ -2309,7 +2583,7 @@ export default function App() {
           DayBell
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={handleToggleTheme}
@@ -2321,6 +2595,20 @@ export default function App() {
             className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMessagesSheetOpen(true)}
+            aria-label={tr(lang, 'Otwórz wiadomości i ogłoszenia', 'Open messages and notices')}
+            className="h-11 min-w-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+          >
+            <Mail className="h-4 w-4" />
+            {unreadMessagesCount > 0 && (
+              <span className="font-mono text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                {unreadMessagesCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -2391,6 +2679,11 @@ export default function App() {
               recentSyncDiff={recentSyncDiff}
               onDismissSyncDiff={() => setRecentSyncDiff(null)}
               onOpenLibrusSyncSettings={openLibrusAutoSyncSettings}
+              messages={workspace?.messages ?? []}
+              onToggleMessageRead={handleToggleMessageRead}
+              onToggleMessageDismissed={handleToggleMessageDismissed}
+              onConvertMessage={handleConvertMessageToDraft}
+              onOpenInbox={() => setMessagesSheetOpen(true)}
             />
           )}
 
@@ -2402,10 +2695,16 @@ export default function App() {
               timetable={workspace?.timetable ?? []}
               tests={mergedTests}
               homework={workspace?.homework ?? []}
+              messages={workspace?.messages ?? []}
               commutePlaces={workspace?.commutePlaces ?? []}
               oneOffTasks={workspace?.oneOffTasks ?? []}
               exemptions={workspace?.exemptions ?? []}
               derivedTasks={derivedTasks}
+              digest={digest}
+              lastAiCatchUpDigest={lastAiCatchUpDigest}
+              analyzingMessages={analyzing}
+              aiMessagesError={aiError}
+              ownerAiUnlocked={Boolean(ownerPin.token)}
               settings={settings}
               initialSubView={scheduleSubView}
               initialOpenLessonComposer={scheduleOpenLessonComposer}
@@ -2435,6 +2734,16 @@ export default function App() {
                   exemptions: prev.exemptions.filter((e) => e.id !== exId),
                 }))
               }
+              onRunMessagesAnalysis={() => {
+                if (workspace) void runAnalysisForWorkspace(workspace);
+              }}
+              onAddManualMessage={handleAddManualMessage}
+              onToggleMessageRead={handleToggleMessageRead}
+              onToggleMessageDismissed={handleToggleMessageDismissed}
+              onMarkAllMessagesRead={handleMarkAllMessagesRead}
+              onConvertMessage={handleConvertMessageToDraft}
+              onOpenAiCatchUpPaste={handleOpenAiCatchUpPaste}
+              onOpenLastAiSummary={handleOpenLastAiSummary}
             />
           )}
 
@@ -2701,7 +3010,7 @@ export default function App() {
             </div>
             <div className="flex-1 min-h-0 p-4 sm:p-6 flex flex-col overflow-hidden">
               <QuickCaptureBar
-                key={quickAddInitialKind ?? 'all'}
+                key={`${quickAddInitialKind ?? 'all'}-${quickAddDraft?.sourceMessageId ?? 'none'}-${quickAddDraft?.kind ?? ''}`}
                 todayYmd={todayYmd}
                 timetable={workspace?.timetable ?? []}
                 commutePlaces={workspace?.commutePlaces ?? []}
@@ -2709,6 +3018,7 @@ export default function App() {
                 settings={settings}
                 ownerAiToken={ownerPin.token}
                 initialKind={quickAddInitialKind}
+                initialDraft={quickAddDraft}
                 onCommitIntent={handleCommitIntent}
               />
             </div>
@@ -2716,25 +3026,25 @@ export default function App() {
         </div>
       )}
 
-      {/* Sheet: Messages & AI Briefs */}
+      {/* Sheet: Messages & School Announcements Inbox */}
       {messagesSheetOpen && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 dark:bg-black/80 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
-          aria-label={tr(lang, 'Wiadomości i skróty', 'Messages and AI Briefs')}
+          aria-label={tr(lang, 'Wiadomości i ogłoszenia', 'Messages and Announcements')}
         >
-          <div className="w-full max-w-5xl h-full bg-slate-50 dark:bg-zinc-950 border-l border-slate-200 dark:border-zinc-800 flex flex-col overflow-hidden shadow-2xl">
+          <div className="w-full max-w-4xl h-full bg-slate-50 dark:bg-zinc-950 border-l border-slate-200 dark:border-zinc-800 flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 sm:px-6 py-4 bg-white dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-4 shrink-0">
               <div className="min-w-0">
                 <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 truncate">
-                  {tr(lang, 'Wiadomości i skróty ogłoszeń', 'Messages & Announcement Briefs')}
+                  {tr(lang, 'Wiadomości i ogłoszenia', 'Messages & Announcements')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
                   {tr(
                     lang,
-                    'Wiadomości ze szkoły oraz opcjonalne skróty AI z wykrywaniem rzeczy do spakowania',
-                    'AI-summarized notices with automatically extracted packing items & deadlines',
+                    'Zsynchronizowane z Librusa — kopiuj nowe dla AI lub dodawaj do planu jednym kliknięciem',
+                    'Synced from Librus — copy new items for AI catch-up or convert to calendar items in 1 tap',
                   )}
                 </p>
               </div>
@@ -2747,23 +3057,24 @@ export default function App() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
               <MessagesView
                 messages={workspace?.messages ?? []}
+                timetable={workspace?.timetable ?? []}
                 digest={digest}
+                lastAiCatchUpDigest={lastAiCatchUpDigest}
                 analyzing={analyzing}
                 aiError={aiError}
                 onRunAnalysis={() => {
                   if (workspace) void runAnalysisForWorkspace(workspace);
                 }}
-                onAddManualMessage={(msg: Omit<SchoolMessage, 'id' | 'source'>) => {
-                  const created: SchoolMessage = {
-                    ...msg,
-                    id: `man-msg-${Date.now()}`,
-                    source: 'manual',
-                  };
-                  updateWorkspace((prev) => ({ ...prev, messages: [created, ...prev.messages] }));
-                }}
+                onAddManualMessage={handleAddManualMessage}
+                onToggleRead={handleToggleMessageRead}
+                onToggleDismissed={handleToggleMessageDismissed}
+                onMarkAllRead={handleMarkAllMessagesRead}
+                onConvertMessage={handleConvertMessageToDraft}
+                onOpenAiCatchUpPaste={handleOpenAiCatchUpPaste}
+                onOpenLastAiSummary={handleOpenLastAiSummary}
                 todayYmd={todayYmd}
                 ownerAiUnlocked={Boolean(ownerPin.token)}
                 lang={lang}
@@ -2772,6 +3083,20 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Own-AI Catch-Up Paste & TL;DR Summary Popup Modal */}
+      <AiCatchUpModal
+        open={aiCatchUpModal.open}
+        mode={aiCatchUpModal.mode}
+        initialDigest={lastAiCatchUpDigest}
+        pendingMessageIds={aiCatchUpModal.targetMessageIds}
+        pendingMessageCount={aiCatchUpModal.targetMessageIds.length}
+        todayYmd={todayYmd}
+        lang={lang}
+        onCopyPromptAgain={handleCopyAiCatchUpPromptAgain}
+        onClose={() => setAiCatchUpModal((prev) => ({ ...prev, open: false }))}
+        onCommitDigest={handleCommitAiCatchUpDigest}
+      />
 
       {/* Alert Center Drawer */}
       <AlertCenterDrawer

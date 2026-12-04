@@ -197,7 +197,35 @@ function stripHtmlToPlainText(raw: unknown): string {
     return trimmed.replace(/\s+/g, ' ').trim();
   }
   const $ = cheerio.load(`<div>${trimmed}</div>`);
+  $('script, style').remove();
   return $.text().replace(/\s+/g, ' ').trim();
+}
+
+function stripHtmlPreservingLines(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes('<') && !trimmed.includes('&')) {
+    return trimmed
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+  const withBreaks = trimmed
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)>/gi, '\n');
+  const $ = cheerio.load(`<div>${withBreaks}</div>`);
+  $('script, style').remove();
+  return $.text()
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function formatYmd(date: Date): string {
@@ -617,7 +645,8 @@ async function scrapeHtmlTimetableFallback(
 }
 
 /**
- * Scrapes recent inbox messages from /wiadomosci via cheerio (plain text only, max 15).
+ * Scrapes recent inbox messages from /wiadomosci via cheerio and fetches full plain-text bodies
+ * for the top 15 messages (bounded concurrency 3, strict Librus host allowlist).
  */
 async function scrapeInboxMessages(jar: ScopedCookieJar): Promise<SchoolMessage[]> {
   try {
@@ -627,10 +656,16 @@ async function scrapeInboxMessages(jar: ScopedCookieJar): Promise<SchoolMessage[
     if (!response.ok) return [];
     const html = await response.text();
     const $ = cheerio.load(html);
-    const messages: SchoolMessage[] = [];
+
+    interface InboxRowDraft {
+      message: SchoolMessage;
+      detailUrl: string | null;
+    }
+
+    const drafts: InboxRowDraft[] = [];
 
     $('table.decorated.stretch tbody tr').each((_idx, trEl) => {
-      if (messages.length >= 15) return;
+      if (drafts.length >= 15) return;
       const tds = $(trEl).children('td');
       if (tds.length < 5) return;
       const author = stripHtmlToPlainText($(tds[2]).text());
@@ -639,24 +674,79 @@ async function scrapeInboxMessages(jar: ScopedCookieJar): Promise<SchoolMessage[
       if (!title) return;
       const dateMatch = /(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)/.exec(rawDate);
       const date = dateMatch ? dateMatch[1] : formatYmd(new Date());
-      const styleAttr = $(tds[3]).attr('style') || '';
+      const styleAttr = `${$(tds[3]).attr('style') || ''} ${$(tds[3]).find('a').attr('style') || ''}`;
       const unread = /font-weight:\s*bold/i.test(styleAttr);
       const externalId = `librus-inbox-${date.slice(0, 10)}-${slug(title)}`;
 
-      messages.push({
-        id: externalId,
-        externalId,
-        kind: 'message',
-        title,
-        author: author || 'Nauczyciel',
-        date,
-        body: title,
-        unread,
-        source: 'import',
+      const rawHref =
+        $(tds[3]).find('a[href]').first().attr('href') ||
+        $(tds[2]).find('a[href]').first().attr('href') ||
+        '';
+
+      let detailUrl: string | null = null;
+      if (rawHref && !rawHref.startsWith('javascript:')) {
+        try {
+          const resolved = new URL(rawHref, 'https://synergia.librus.pl');
+          if (
+            resolved.protocol === 'https:' &&
+            ALLOWED_LIBRUS_HOSTS.has(resolved.hostname.toLowerCase()) &&
+            resolved.pathname.includes('/wiadomosci/')
+          ) {
+            detailUrl = resolved.toString();
+          }
+        } catch {
+          detailUrl = null;
+        }
+      }
+
+      drafts.push({
+        detailUrl,
+        message: {
+          id: externalId,
+          externalId,
+          kind: 'message',
+          title,
+          author: author || 'Nauczyciel',
+          date,
+          body: title,
+          unread,
+          source: 'import',
+        },
       });
     });
 
-    return messages;
+    // Fetch full message bodies with bounded concurrency (3 workers)
+    let cursor = 0;
+    const workerCount = Math.min(3, drafts.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < drafts.length) {
+        const current = drafts[cursor++];
+        if (!current.detailUrl) continue;
+        try {
+          const detailRes = await librusFetch(jar, current.detailUrl, {
+            method: 'GET',
+            headers: { Referer: 'https://synergia.librus.pl/wiadomosci' },
+          });
+          if (!detailRes.response.ok) continue;
+          const detailHtml = await detailRes.response.text();
+          const $detail = cheerio.load(detailHtml);
+          const contentEl = $detail(
+            '.container-message-content, #page .container-message-content, .message-content, td.message-content',
+          ).first();
+          const rawInner = contentEl.length > 0 ? contentEl.html() || contentEl.text() : '';
+          const cleanBody = stripHtmlPreservingLines(rawInner).slice(0, 6000);
+          if (cleanBody) {
+            current.message.body = cleanBody;
+          }
+        } catch {
+          // Keep title fallback if a single detail request fails
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    return drafts.map((d) => d.message);
   } catch {
     return [];
   }
@@ -757,6 +847,7 @@ export async function fetchLibrusSyncPayload(
       SchoolNotices?: Array<{
         Id?: string | number;
         StartDate?: string;
+        EndDate?: string;
         Subject?: string;
         Content?: string;
         AddedBy?: { Id?: number | string };
@@ -851,14 +942,19 @@ export async function fetchLibrusSyncPayload(
 
   // SchoolNotices + scraped inbox messages
   const messages: SchoolMessage[] = [];
-  for (const notice of (noticesRes?.SchoolNotices ?? []).slice(0, 20)) {
+  for (const notice of (noticesRes?.SchoolNotices ?? []).slice(0, 25)) {
     const title = stripHtmlToPlainText(notice.Subject || '');
-    const body = stripHtmlToPlainText(notice.Content || '');
+    const body = stripHtmlPreservingLines(notice.Content || '').slice(0, 6000);
     if (!title && !body) continue;
     const date =
       typeof notice.StartDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(notice.StartDate)
         ? notice.StartDate.slice(0, 10)
         : todayYmd;
+    const rawEndDate =
+      typeof notice.EndDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(notice.EndDate)
+        ? notice.EndDate.slice(0, 10)
+        : undefined;
+    const endDate = rawEndDate && rawEndDate >= date ? rawEndDate : undefined;
     const authorId = notice.AddedBy?.Id !== undefined ? String(notice.AddedBy.Id) : '';
     const author = teacherMap.get(authorId) || 'Szkoła';
     const externalId = `librus-notice-${notice.Id !== undefined ? String(notice.Id) : `${date}-${slug(title)}`}`;
@@ -870,6 +966,7 @@ export async function fetchLibrusSyncPayload(
       title: title || 'Ogłoszenie szkolne',
       author,
       date,
+      endDate,
       body: body || title,
       unread: true,
       source: 'import',

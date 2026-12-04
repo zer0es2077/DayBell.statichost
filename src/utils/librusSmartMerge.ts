@@ -265,7 +265,7 @@ export function smartMergeLibrusSync(params: {
     }
   }
 
-  // 4. Messages & School Announcements (preserves unread state for already-seen items)
+  // 4. Messages & School Announcements (preserves unread & dismissed states while upgrading bodies/endDates)
   if (scope.messages && payload.messages.length > 0) {
     const byExt = new Map<string, number>();
     const byKey = new Map<string, number>();
@@ -285,17 +285,31 @@ export function smartMergeLibrusSync(params: {
         freshMessages.push(incoming);
       } else {
         const existing = nextMessages[idx];
+        const existingBody = (existing.body || '').trim();
+        const incomingBody = (incoming.body || '').trim();
+        const existingIsTitleOnly =
+          !existingBody || norm(existingBody) === norm(existing.title);
+        const incomingIsTitleOnly =
+          !incomingBody || norm(incomingBody) === norm(incoming.title);
+        const bestBody =
+          !incomingIsTitleOnly && (existingIsTitleOnly || incomingBody.length >= existingBody.length)
+            ? incoming.body
+            : existing.body || incoming.body;
+
         nextMessages[idx] = {
           ...existing,
           ...incoming,
           id: existing.id,
           externalId: incoming.externalId || existing.externalId,
+          body: bestBody,
+          endDate: incoming.endDate || existing.endDate,
           unread: existing.unread,
+          dismissed: existing.dismissed,
         };
       }
     }
     if (freshMessages.length > 0) {
-      nextMessages = [...freshMessages, ...nextMessages].slice(0, 60);
+      nextMessages = [...freshMessages, ...nextMessages].slice(0, 80);
     }
   }
 

@@ -5,6 +5,7 @@ import type {
   CommutePlace,
   ExemptionKind,
   LessonSlot,
+  MessageConvertDraft,
   ParsedCommandIntent,
   RuleDayOfWeek,
   RuleEffectKind,
@@ -40,6 +41,7 @@ interface StepAddWizardProps {
   exemptions: ScheduleExemption[];
   settings: UserSettings;
   initialKind?: WizardKind | null;
+  initialDraft?: MessageConvertDraft | null;
   onCommitIntent: (intent: ParsedCommandIntent) => void;
 }
 
@@ -78,27 +80,27 @@ export function StepAddWizard({
   exemptions,
   settings,
   initialKind = null,
+  initialDraft = null,
   onCommitIntent,
 }: StepAddWizardProps) {
   const lang: AppLanguage = settings.language || 'pl';
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(initialKind ? 2 : 1);
-  const [kind, setKind] = useState<WizardKind>(initialKind ?? 'one-off-task');
+  const resolvedInitialKind: WizardKind | null = initialDraft
+    ? initialDraft.kind === 'exam'
+      ? 'test'
+      : initialDraft.kind === 'homework'
+        ? 'homework'
+        : 'one-off-task'
+    : initialKind;
 
-  useEffect(() => {
-    if (initialKind) {
-      setKind(initialKind);
-      setStep(2);
-    } else {
-      setStep(1);
-    }
-  }, [initialKind]);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(resolvedInitialKind ? 2 : 1);
+  const [kind, setKind] = useState<WizardKind>(resolvedInitialKind ?? 'one-off-task');
 
   // Shared / tailored fields
-  const [title, setTitle] = useState('');
-  const [notes, setNotes] = useState('');
+  const [title, setTitle] = useState(initialDraft?.title ?? '');
+  const [notes, setNotes] = useState(initialDraft?.notes ?? '');
   const [priority, setPriority] = useState<'urgent' | 'normal'>('urgent');
-  const [subject, setSubject] = useState('Plastyka');
+  const [subject, setSubject] = useState(initialDraft?.subject || 'Plastyka');
   const [supplies, setSupplies] = useState('');
   const [testCategory, setTestCategory] = useState('Sprawdzian');
   const [exemptionKind, setExemptionKind] = useState<ExemptionKind>('skip-subject');
@@ -106,8 +108,40 @@ export function StepAddWizard({
 
   // Deadline step (Step 3)
   const [deadlineMode, setDeadlineMode] = useState<'date' | 'before-subject'>('date');
-  const [beforeSubject, setBeforeSubject] = useState('Wychowanie fizyczne');
-  const [deadlineDate, setDeadlineDate] = useState<string>(() => addDaysYmd(todayYmd, 2));
+  const [beforeSubject, setBeforeSubject] = useState(
+    initialDraft?.subject || 'Wychowanie fizyczne',
+  );
+  const [deadlineDate, setDeadlineDate] = useState<string>(
+    () => initialDraft?.date || addDaysYmd(todayYmd, 2),
+  );
+
+  useEffect(() => {
+    if (initialDraft) {
+      const mapped: WizardKind =
+        initialDraft.kind === 'exam'
+          ? 'test'
+          : initialDraft.kind === 'homework'
+            ? 'homework'
+            : 'one-off-task';
+      setKind(mapped);
+      setStep(2);
+      setTitle(initialDraft.title || '');
+      setNotes(initialDraft.notes || '');
+      if (initialDraft.subject) {
+        setSubject(initialDraft.subject);
+        setBeforeSubject(initialDraft.subject);
+      }
+      if (initialDraft.date) {
+        setDeadlineDate(initialDraft.date);
+        setDeadlineMode('date');
+      }
+    } else if (initialKind) {
+      setKind(initialKind);
+      setStep(2);
+    } else {
+      setStep(1);
+    }
+  }, [initialKind, initialDraft]);
 
   // Convenience & placement step (Step 4 for Task)
   const [location, setLocation] = useState<TaskLocationConstraint>('at-school');

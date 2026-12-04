@@ -44,8 +44,10 @@ export interface SchoolMessage {
   title: string;
   author: string;
   date: string; // YYYY-MM-DD or YYYY-MM-DD HH:mm
+  endDate?: string; // YYYY-MM-DD (optional end date for multi-day school notices)
   body: string;
   unread?: boolean;
+  dismissed?: boolean;
   source: 'import' | 'manual';
   externalId?: string;
 }
@@ -436,4 +438,61 @@ export interface PersonalSyncPayload {
   workspace: LibrusWorkspaceData | null;
   classLink: SharedClassLink | null;
 }
+
+export interface AiCatchUpTestDraft {
+  date: string; // YYYY-MM-DD
+  subject: string;
+  category: string;
+  title: string;
+  description: string;
+}
+
+export interface AiCatchUpHomeworkDraft {
+  dueDate: string; // YYYY-MM-DD
+  subject: string;
+  title: string;
+  notes?: string;
+  neededSupplies: string[];
+}
+
+export interface AiCatchUpTaskDraft {
+  title: string;
+  notes?: string;
+  priority: 'urgent' | 'normal';
+  deadlineDate: string; // YYYY-MM-DD
+  targetDate: string; // YYYY-MM-DD
+  location: TaskLocationConstraint;
+  beforeSubject?: string;
+}
+
+export interface AiCatchUpExemptionDraft {
+  date: string; // YYYY-MM-DD
+  kind: ExemptionKind;
+  subject?: string;
+  itemLabel?: string;
+  customDismissalTime?: string;
+  reason: string;
+}
+
+export interface AiCatchUpDigest {
+  kind: 'daybell-ai-messages-digest';
+  generatedAt: string;
+  processedMessageIds: string[];
+  summaryHeadline: string;
+  keyTakeaways: string[];
+  tests: AiCatchUpTestDraft[];
+  homework: AiCatchUpHomeworkDraft[];
+  tasks: AiCatchUpTaskDraft[];
+  exemptions: AiCatchUpExemptionDraft[];
+}
+
+export interface MessageConvertDraft {
+  kind: 'homework' | 'exam' | 'task';
+  title: string;
+  subject?: string;
+  date?: string; // YYYY-MM-DD
+  notes?: string;
+  sourceMessageId?: string;
+}
+
 

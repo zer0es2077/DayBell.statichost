@@ -4,6 +4,7 @@ import type {
   AppLanguage,
   CommutePlace,
   LessonSlot,
+  MessageConvertDraft,
   ParsedCommandIntent,
   ScheduleExemption,
   UserSettings,
@@ -19,6 +20,7 @@ interface QuickCaptureBarProps {
   settings: UserSettings;
   ownerAiToken: string | null;
   initialKind?: WizardKind | null;
+  initialDraft?: MessageConvertDraft | null;
   onCommitIntent: (intent: ParsedCommandIntent) => void;
 }
 
@@ -30,6 +32,7 @@ export function QuickCaptureBar({
   settings,
   ownerAiToken,
   initialKind = null,
+  initialDraft = null,
   onCommitIntent,
 }: QuickCaptureBarProps) {
   const lang: AppLanguage = settings.language || 'pl';
@@ -126,6 +129,7 @@ export function QuickCaptureBar({
           exemptions={exemptions}
           settings={settings}
           initialKind={initialKind}
+          initialDraft={initialDraft}
           onCommitIntent={onCommitIntent}
         />
       ) : (
