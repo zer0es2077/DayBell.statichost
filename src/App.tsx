@@ -22,12 +22,21 @@ import type { OwnerPinState } from './components/HomeImportPage';
 import { ImportModal } from './components/ImportModal';
 import { MessagesView } from './components/MessagesView';
 import { MomentShortsPage } from './components/MomentShortsPage';
+import { QuestCaptureModal, type QuestCaptureTab } from './components/QuestCaptureModal';
 import { QuickActionSheet } from './components/QuickActionSheet';
 import { QuickCaptureBar } from './components/QuickCaptureBar';
 import { SettingsPage } from './components/SettingsPage';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
 import type { WizardKind } from './components/StepAddWizard';
 import { createExampleSchoolWeek } from './data/sampleSchedule';
+import {
+  DEFAULT_DISCORD_SYNC_SETTINGS,
+  fetchDiscordServerStatus,
+  mergeExternalMessages,
+  syncDiscordChannels,
+  type DiscordChannelSyncResult,
+  type DiscordServerStatus,
+} from './services/discordSync';
 import {
   clearGoogleAccessToken,
   getGoogleAccessToken,
@@ -45,6 +54,15 @@ import {
   savePersonalSyncToDrive,
   verifyDriveAccess,
 } from './services/googleDriveSync';
+import {
+  DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS,
+  GoogleSchoolAuthError,
+  GoogleSchoolScopeError,
+  mergeExternalHomework,
+  syncGoogleSchoolData,
+  type GoogleClassroomCourse,
+  type GoogleSchoolSyncSummary,
+} from './services/googleSchoolSync';
 import {
   DEFAULT_LIBRUS_SYNC_SETTINGS,
   computePayloadHash,
@@ -64,7 +82,9 @@ import type {
   DayOfWeek,
   DerivedSmartTask,
   DigestAnalysis,
+  DiscordSyncSettings,
   ExamSharedNote,
+  GoogleSchoolSyncSettings,
   HomeworkItem,
   MessageConvertDraft,
   ImportBatchResult,
@@ -284,6 +304,10 @@ export default function App() {
     mode: 'paste' | 'summary';
     targetMessageIds: string[];
   }>({ open: false, mode: 'paste', targetMessageIds: [] });
+  const [questCaptureModal, setQuestCaptureModal] = useState<{
+    open: boolean;
+    tab: QuestCaptureTab;
+  }>({ open: false, tab: 'chat-drop' });
 
   const [settings, setSettings] = useState<UserSettings>(() => {
     const saved = readStorage<Partial<UserSettings>>('librus_pack_settings_v1', {});
@@ -318,6 +342,18 @@ export default function App() {
           ...DEFAULT_LIBRUS_SYNC_SETTINGS.scope,
           ...(saved.librusSync?.scope ?? {}),
         },
+      },
+      discordSync: {
+        ...DEFAULT_DISCORD_SYNC_SETTINGS,
+        ...(saved.discordSync ?? {}),
+        channels: Array.isArray(saved.discordSync?.channels) ? saved.discordSync.channels : [],
+      },
+      googleSchoolSync: {
+        ...DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS,
+        ...(saved.googleSchoolSync ?? {}),
+        selectedCourseIds: Array.isArray(saved.googleSchoolSync?.selectedCourseIds)
+          ? saved.googleSchoolSync.selectedCourseIds
+          : [],
       },
     };
   });
@@ -398,6 +434,22 @@ export default function App() {
   const [librusSyncError, setLibrusSyncError] = useState<string | null>(null);
   const [librusLastDiff, setLibrusLastDiff] = useState<LibrusSyncDiffSummary | null>(null);
   const [recentSyncDiff, setRecentSyncDiff] = useState<LibrusSyncDiffSummary | null>(null);
+  const [discordServerStatus, setDiscordServerStatus] = useState<DiscordServerStatus>({
+    available: false,
+    configured: false,
+    hasAllowlist: false,
+    allowedChannelCount: 0,
+  });
+  const [discordSyncing, setDiscordSyncing] = useState(false);
+  const [discordSyncError, setDiscordSyncError] = useState<string | null>(null);
+  const [discordLastResults, setDiscordLastResults] = useState<DiscordChannelSyncResult[] | null>(
+    null,
+  );
+  const [classroomCourses, setClassroomCourses] = useState<GoogleClassroomCourse[]>([]);
+  const [googleSchoolSyncing, setGoogleSchoolSyncing] = useState(false);
+  const [googleSchoolError, setGoogleSchoolError] = useState<string | null>(null);
+  const [googleSchoolLastSummary, setGoogleSchoolLastSummary] =
+    useState<GoogleSchoolSyncSummary | null>(null);
   const lastAutoSyncCheckRef = useRef<number>(0);
   const workspaceRef = useRef<LibrusWorkspaceData | null>(workspace);
   workspaceRef.current = workspace;
@@ -420,9 +472,16 @@ export default function App() {
     setQuickAddDraft(null);
   }, []);
 
+  const openQuestCapture = useCallback((tab: QuestCaptureTab = 'chat-drop') => {
+    setQuickActionSheetOpen(false);
+    setMessagesSheetOpen(false);
+    setQuestCaptureModal({ open: true, tab });
+  }, []);
+
   const handleConvertMessageToDraft = useCallback((draft: MessageConvertDraft) => {
     setMessagesSheetOpen(false);
     setQuickActionSheetOpen(false);
+    setQuestCaptureModal((prev) => ({ ...prev, open: false }));
     setQuickAddInitialKind(null);
     setQuickAddDraft(draft);
     setQuickAddSheetOpen(true);
@@ -507,11 +566,14 @@ export default function App() {
     };
   }, []);
 
-  // Check if backend live Librus sync route is available on this host
+  // Check if backend live Librus & Discord sync routes are available on this host
   useEffect(() => {
     let active = true;
     void fetchLibrusServerStatus().then((status) => {
       if (active) setLibrusServerStatus(status);
+    });
+    void fetchDiscordServerStatus().then((status) => {
+      if (active) setDiscordServerStatus(status);
     });
     return () => {
       active = false;
@@ -1278,6 +1340,109 @@ export default function App() {
     [],
   );
 
+  const discordSyncSettings: DiscordSyncSettings = useMemo(
+    () => ({
+      ...DEFAULT_DISCORD_SYNC_SETTINGS,
+      ...(settings.discordSync ?? {}),
+      channels: Array.isArray(settings.discordSync?.channels) ? settings.discordSync.channels : [],
+    }),
+    [settings.discordSync],
+  );
+
+  const handleUpdateDiscordSyncSettings = useCallback((patch: Partial<DiscordSyncSettings>) => {
+    setSettings((prev) => {
+      const current: DiscordSyncSettings = {
+        ...DEFAULT_DISCORD_SYNC_SETTINGS,
+        ...(prev.discordSync ?? {}),
+        channels: Array.isArray(prev.discordSync?.channels) ? prev.discordSync.channels : [],
+      };
+      return {
+        ...prev,
+        discordSync: {
+          ...current,
+          ...patch,
+          channels: Array.isArray(patch.channels) ? patch.channels : current.channels,
+        },
+      };
+    });
+  }, []);
+
+  const handleSyncDiscordNow = useCallback(async () => {
+    const channelsToSync = discordSyncSettings.channels.filter((ch) => ch.id.trim().length > 0);
+    if (channelsToSync.length === 0) {
+      setDiscordSyncError(
+        tr(
+          lang,
+          'Dodaj co najmniej jeden kanał Discord, aby pobrać wiadomości.',
+          'Add at least one Discord channel before syncing.',
+        ),
+      );
+      return;
+    }
+
+    setDiscordSyncing(true);
+    setDiscordSyncError(null);
+    try {
+      const response = await syncDiscordChannels({
+        channels: channelsToSync,
+        limit: discordSyncSettings.maxMessagesPerChannel,
+      });
+
+      setDiscordLastResults(response.channelResults);
+
+      let addedCount = 0;
+      setWorkspace((prev) => {
+        const base = prev ?? createEmptyWorkspace(defaultWeekStart, lang);
+        const merged = mergeExternalMessages(base.messages, response.messages);
+        addedCount = merged.addedCount;
+        return {
+          ...base,
+          messages: merged.messages,
+        };
+      });
+
+      handleUpdateDiscordSyncSettings({
+        lastSyncedAt: response.syncedAt,
+        lastAddedCount: addedCount,
+      });
+
+      const failedCount = response.channelResults.filter((r) => Boolean(r.error)).length;
+      showToast(
+        tr(lang, 'Discord zsynchronizowany', 'Discord Synced'),
+        addedCount > 0
+          ? tr(
+              lang,
+              `Dodano ${addedCount} nowych wiadomości z Discorda do Skrzynki.${failedCount > 0 ? ` (${failedCount} kanałów z błędem)` : ''}`,
+              `Added ${addedCount} new Discord message${addedCount === 1 ? '' : 's'} to Inbox.${failedCount > 0 ? ` (${failedCount} channel error)` : ''}`,
+            )
+          : tr(
+              lang,
+              `Skrzynka jest aktualna — brak nowych wiadomości z Discorda.${failedCount > 0 ? ` (${failedCount} kanałów z błędem)` : ''}`,
+              `Inbox is up to date — no new Discord messages found.${failedCount > 0 ? ` (${failedCount} channel error)` : ''}`,
+            ),
+      );
+    } catch (err) {
+      setDiscordSyncError(
+        err instanceof Error
+          ? err.message
+          : tr(
+              lang,
+              'Nie udało się pobrać wiadomości z Discorda.',
+              'Could not sync Discord messages.',
+            ),
+      );
+    } finally {
+      setDiscordSyncing(false);
+    }
+  }, [
+    discordSyncSettings.channels,
+    discordSyncSettings.maxMessagesPerChannel,
+    defaultWeekStart,
+    handleUpdateDiscordSyncSettings,
+    lang,
+    showToast,
+  ]);
+
   const applyLibrusSyncPayload = useCallback(
     async (payload: LibrusSyncPayload, options: { silent?: boolean } = {}) => {
       const payloadHash = await computePayloadHash(payload);
@@ -1642,6 +1807,9 @@ export default function App() {
     needsDriveReconsentRef.current = false;
     setGoogleUser(null);
     setGoogleAccessToken(null);
+    setClassroomCourses([]);
+    setGoogleSchoolError(null);
+    setGoogleSchoolLastSummary(null);
     showToast(
       tr(lang, 'Wylogowano z Google', 'Signed out of Google'),
       tr(
@@ -1651,6 +1819,164 @@ export default function App() {
       ),
     );
   }, [lang, showToast]);
+
+  const googleSchoolSyncSettings: GoogleSchoolSyncSettings = useMemo(
+    () => ({
+      ...DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS,
+      ...(settings.googleSchoolSync ?? {}),
+      selectedCourseIds: Array.isArray(settings.googleSchoolSync?.selectedCourseIds)
+        ? settings.googleSchoolSync.selectedCourseIds
+        : [],
+    }),
+    [settings.googleSchoolSync],
+  );
+
+  const handleUpdateGoogleSchoolSettings = useCallback(
+    (patch: Partial<GoogleSchoolSyncSettings>) => {
+      setSettings((prev) => {
+        const current: GoogleSchoolSyncSettings = {
+          ...DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS,
+          ...(prev.googleSchoolSync ?? {}),
+          selectedCourseIds: Array.isArray(prev.googleSchoolSync?.selectedCourseIds)
+            ? prev.googleSchoolSync.selectedCourseIds
+            : [],
+        };
+        return {
+          ...prev,
+          googleSchoolSync: {
+            ...current,
+            ...patch,
+            selectedCourseIds: Array.isArray(patch.selectedCourseIds)
+              ? patch.selectedCourseIds
+              : current.selectedCourseIds,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleForceReconsentGoogle = useCallback(async () => {
+    needsDriveReconsentRef.current = true;
+    setGoogleSchoolError(null);
+    await handleGoogleSignIn();
+  }, [handleGoogleSignIn]);
+
+  const handleSyncGoogleSchool = useCallback(async () => {
+    const token = googleAccessToken;
+    if (!token) {
+      setGoogleSchoolError(
+        tr(
+          lang,
+          'Zaloguj się najpierw przez Google, aby zsynchronizować Classroom i Gmaila.',
+          'Sign in with Google first to sync Classroom and Gmail.',
+        ),
+      );
+      return;
+    }
+
+    setGoogleSchoolSyncing(true);
+    setGoogleSchoolError(null);
+    try {
+      const result = await syncGoogleSchoolData(token, googleSchoolSyncSettings, todayYmd);
+      if (result.courses.length > 0) {
+        setClassroomCourses(result.courses);
+      }
+
+      const classroomMsgs = result.messages.filter((m) => m.channel === 'classroom');
+      const gmailMsgs = result.messages.filter((m) => m.channel === 'gmail');
+
+      let addedHomework = 0;
+      let addedClassroomMessages = 0;
+      let addedGmailMessages = 0;
+
+      setWorkspace((prev) => {
+        const base = prev ?? createEmptyWorkspace(defaultWeekStart, lang);
+        const hwMerged = mergeExternalHomework(base.homework, result.homework);
+        addedHomework = hwMerged.addedCount;
+
+        const clsMerged = mergeExternalMessages(base.messages, classroomMsgs);
+        addedClassroomMessages = clsMerged.addedCount;
+
+        const allMsgsMerged = mergeExternalMessages(clsMerged.messages, gmailMsgs);
+        addedGmailMessages = allMsgsMerged.addedCount;
+
+        return {
+          ...base,
+          homework: hwMerged.homework,
+          messages: allMsgsMerged.messages,
+        };
+      });
+
+      const summary: GoogleSchoolSyncSummary = {
+        coursesFound: result.courses.length,
+        addedHomework,
+        addedClassroomMessages,
+        addedGmailMessages,
+        syncedAt: result.syncedAt,
+        warnings: result.warnings,
+      };
+      setGoogleSchoolLastSummary(summary);
+      handleUpdateGoogleSchoolSettings({ lastSyncedAt: result.syncedAt });
+
+      const totalAdded = addedHomework + addedClassroomMessages + addedGmailMessages;
+      showToast(
+        tr(lang, 'Classroom i Gmail zsynchronizowane', 'Classroom & Gmail Synced'),
+        totalAdded > 0
+          ? tr(
+              lang,
+              `Dodano: ${addedHomework} zadań, ${addedClassroomMessages} ogłoszeń Classroom i ${addedGmailMessages} maili Gmail.`,
+              `Added ${addedHomework} homework, ${addedClassroomMessages} Classroom notices, and ${addedGmailMessages} Gmail emails.`,
+            )
+          : tr(
+              lang,
+              'Wszystko jest aktualne — brak nowych wpisów w Classroom i Gmailu.',
+              'All caught up — no new Classroom or Gmail items found.',
+            ),
+      );
+    } catch (err) {
+      if (err instanceof GoogleSchoolScopeError) {
+        needsDriveReconsentRef.current = true;
+        setGoogleSchoolError(
+          tr(
+            lang,
+            'Twoja obecna sesja Google nie ma jeszcze uprawnień do Classroom lub Gmaila. Kliknij poniżej, aby przyznać dostęp tylko do odczytu.',
+            'Your current Google sign-in does not yet include Classroom or Gmail read-only permissions. Tap below to grant access.',
+          ),
+        );
+      } else if (err instanceof GoogleSchoolAuthError) {
+        clearGoogleAccessToken();
+        setGoogleAccessToken(null);
+        setGoogleSchoolError(
+          tr(
+            lang,
+            'Sesja Google wygasła. Zaloguj się ponownie, aby zsynchronizować Classroom i Gmaila.',
+            'Your Google session expired. Sign in again to sync Classroom and Gmail.',
+          ),
+        );
+      } else {
+        setGoogleSchoolError(
+          err instanceof Error
+            ? err.message
+            : tr(
+                lang,
+                'Nie udało się zsynchronizować Google Classroom i Gmaila.',
+                'Could not sync Google Classroom and Gmail.',
+              ),
+        );
+      }
+    } finally {
+      setGoogleSchoolSyncing(false);
+    }
+  }, [
+    googleAccessToken,
+    googleSchoolSyncSettings,
+    todayYmd,
+    defaultWeekStart,
+    handleUpdateGoogleSchoolSettings,
+    lang,
+    showToast,
+  ]);
 
   const handleSavePersonalSync = useCallback(async () => {
     const token = requireDriveToken();
@@ -2684,6 +3010,7 @@ export default function App() {
               onToggleMessageDismissed={handleToggleMessageDismissed}
               onConvertMessage={handleConvertMessageToDraft}
               onOpenInbox={() => setMessagesSheetOpen(true)}
+              onOpenQuestCapture={openQuestCapture}
             />
           )}
 
@@ -2744,6 +3071,7 @@ export default function App() {
               onConvertMessage={handleConvertMessageToDraft}
               onOpenAiCatchUpPaste={handleOpenAiCatchUpPaste}
               onOpenLastAiSummary={handleOpenLastAiSummary}
+              onOpenQuestCapture={openQuestCapture}
             />
           )}
 
@@ -2877,6 +3205,22 @@ export default function App() {
               onSyncLiveServer={handleSyncLiveServer}
               onImportBookmarkletRaw={handleImportBookmarkletRaw}
               initialOpenLibrusSync={settingsOpenLibrusSync}
+              discordSyncSettings={discordSyncSettings}
+              onUpdateDiscordSyncSettings={handleUpdateDiscordSyncSettings}
+              discordServerStatus={discordServerStatus}
+              discordSyncing={discordSyncing}
+              discordLastResults={discordLastResults}
+              discordSyncError={discordSyncError}
+              onSyncDiscordNow={handleSyncDiscordNow}
+              onOpenQuestCapture={openQuestCapture}
+              googleSchoolSettings={googleSchoolSyncSettings}
+              onUpdateGoogleSchoolSettings={handleUpdateGoogleSchoolSettings}
+              classroomCourses={classroomCourses}
+              googleSchoolSyncing={googleSchoolSyncing}
+              googleSchoolLastSummary={googleSchoolLastSummary}
+              googleSchoolError={googleSchoolError}
+              onSyncGoogleSchool={handleSyncGoogleSchool}
+              onForceReconsentGoogle={handleForceReconsentGoogle}
             />
           )}
         </div>
@@ -2957,6 +3301,7 @@ export default function App() {
         onAddLesson={openLessonComposerInSchedule}
         onAddRoutineBlock={openRoutineInSchedule}
         onOpenImport={() => setImportModalOpen(true)}
+        onOpenQuestCapture={openQuestCapture}
       />
 
       {/* Dedicated Import Modal (Librus JSON, Local Text, Owner AI Screenshot) */}
@@ -3075,6 +3420,7 @@ export default function App() {
                 onConvertMessage={handleConvertMessageToDraft}
                 onOpenAiCatchUpPaste={handleOpenAiCatchUpPaste}
                 onOpenLastAiSummary={handleOpenLastAiSummary}
+                onOpenQuestCapture={openQuestCapture}
                 todayYmd={todayYmd}
                 ownerAiUnlocked={Boolean(ownerPin.token)}
                 lang={lang}
@@ -3096,6 +3442,22 @@ export default function App() {
         onCopyPromptAgain={handleCopyAiCatchUpPromptAgain}
         onClose={() => setAiCatchUpModal((prev) => ({ ...prev, open: false }))}
         onCommitDigest={handleCommitAiCatchUpDigest}
+      />
+
+      {/* Multi-Source Quest Capture Hub (Messenger/Discord Chat Drop + In-Class Voice & Whiteboard) */}
+      <QuestCaptureModal
+        open={questCaptureModal.open}
+        initialTab={questCaptureModal.tab}
+        timetable={workspace?.timetable ?? []}
+        todayYmd={todayYmd}
+        lang={lang}
+        onClose={() => setQuestCaptureModal((prev) => ({ ...prev, open: false }))}
+        onSaveToInbox={handleAddManualMessage}
+        onConvertToQuest={handleConvertMessageToDraft}
+        onOpenAiPastePopup={(ids) => {
+          setQuestCaptureModal((prev) => ({ ...prev, open: false }));
+          handleOpenAiCatchUpPaste(ids ?? []);
+        }}
       />
 
       {/* Alert Center Drawer */}

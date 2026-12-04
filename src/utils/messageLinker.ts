@@ -377,6 +377,29 @@ export function getMessagesAfterLastRead(messages: SchoolMessage[]): SchoolMessa
   return active.filter((m) => m.unread !== false).slice(0, 25);
 }
 
+export function formatMessageChannelLabel(
+  channel: SchoolMessage['channel'],
+  lang: AppLanguage,
+): string {
+  switch (channel) {
+    case 'discord':
+      return 'Discord';
+    case 'messenger':
+      return 'Messenger';
+    case 'classroom':
+      return 'Google Classroom';
+    case 'gmail':
+      return 'Gmail';
+    case 'voice':
+      return tr(lang, 'Notatka głosowa', 'Voice Note');
+    case 'whiteboard':
+      return tr(lang, 'Tablica', 'Whiteboard');
+    case 'librus':
+    default:
+      return 'Librus';
+  }
+}
+
 /**
  * Builds a copy-ready prompt + full message/ogłoszenia bodies for any external AI (ChatGPT, Gemini, Claude)
  * returning DayBell's preset JSON schema (`daybell-ai-messages-digest`) for instant calendar import
@@ -398,17 +421,69 @@ export function buildOwnAiMessagesDigestPrompt(params: {
         m.kind === 'announcement'
           ? tr(lang, 'OGŁOSZENIE', 'ANNOUNCEMENT')
           : tr(lang, 'WIADOMOŚĆ', 'MESSAGE');
+      const sourceLabel = formatMessageChannelLabel(m.channel, lang);
+      const sourceMeta = m.channelDetail ? `${sourceLabel} (${m.channelDetail})` : sourceLabel;
       const dateStr = m.endDate ? `${m.date} -> ${m.endDate}` : m.date;
       const bodyText = (m.body || m.title || '').trim().slice(0, 2500);
       return [
-        `--- [${idx + 1}] ${kindLabel} | ${dateStr} | ${m.author} ---`,
+        `--- [${idx + 1}] ${kindLabel} | ${sourceMeta} | ${dateStr} | ${m.author} ---`,
         `${tr(lang, 'Tytuł', 'Title')}: ${m.title}`,
         `${tr(lang, 'Treść', 'Body')}:\n${bodyText}`,
       ].join('\n');
     })
     .join('\n\n');
 
-  const schemaExample = JSON.stringify(
+  const schemaExample = buildDayBellDigestSchemaExample(lang);
+
+  if (lang === 'pl') {
+    return [
+      'Jesteś asystentem ucznia w aplikacji DayBell. Przeanalizuj poniższe nieprzeczytane wiadomości, ogłoszenia i notatki szkolne (z Librusa, Discorda, Messengera, Classroom, Gmaila lub lekcji).',
+      `Dzisiejsza data: ${todayYmd}`,
+      `Przedmioty z mojego planu lekcji (używaj dokładnie tych nazw, jeśli pasują): ${subjectList}`,
+      '',
+      'ZADANIE:',
+      '1. Napisz zwięzłe, przyjazne podsumowanie najważniejszych spraw (summaryHeadline + 2–6 krótkich punktów keyTakeaways) dla kogoś, komu nie chce się czytać wszystkich długich wiadomości.',
+      '2. Wyciągnij WSZYSTKIE konkretne terminy, sprawdziany/kartkówki (tests), zadania domowe i potrzebne rzeczy do spakowania (homework), jednorazowe sprawy/zgody/opłaty (tasks) oraz zmiany w planie / odwołania / dodatkowe rzeczy do zabrania (exemptions).',
+      '3. Dla exemptions używaj wyłącznie kind: "skip-subject" (odwołana lekcja), "skip-item" (czego nie brać), "add-item" (co dodatkowego zabrać), lub "early-dismissal" (wcześniejsze wyjście ze szkoły, podaj customDismissalTime "HH:MM").',
+      '4. Dla tasks używaj priority: "urgent" lub "normal" oraz location: "at-school" | "after-school" | "at-home" | "anywhere".',
+      '5. Wszystkie daty podaj w formacie YYYY-MM-DD (przelicz "jutro", "w piątek", "za tydzień" względem dzisiejszej daty). Jeśli dana tablica nie ma elementów, zwróć pustą tablicę [].',
+      '6. Zwróć WYŁĄCZNIE poprawny obiekt JSON (bez dodatkowego komentarza przed ani po) w dokładnie poniższym formacie:',
+      '',
+      '```json',
+      schemaExample,
+      '```',
+      '',
+      `WIADOMOŚCI I OGŁOSZENIA DO PRZEANALIZOWANIA (${messages.length}):`,
+      '',
+      formattedMessages,
+    ].join('\n');
+  }
+
+  return [
+    'You are a student assistant for the DayBell school planner app. Analyze the unread school messages, notices, and captures below (from Librus, Discord, Messenger, Classroom, Gmail, or class notes).',
+    `Today's date: ${todayYmd}`,
+    `My timetable subjects (use these exact names when matching): ${subjectList}`,
+    '',
+    'INSTRUCTIONS:',
+    '1. Write a concise, scannable TL;DR summary of the important stuff (summaryHeadline + 2–6 short keyTakeaways) so I can catch up without reading every wall of text.',
+    '2. Extract ALL concrete exams/quizzes (tests), homework and required supplies (homework), one-off errands/forms/fees (tasks), and schedule changes / cancellations / extra items to pack (exemptions).',
+    '3. For exemptions, use only kind: "skip-subject" (cancelled class), "skip-item" (leave item home), "add-item" (pack extra item), or "early-dismissal" (include customDismissalTime "HH:MM").',
+    '4. For tasks, use priority: "urgent" or "normal" and location: "at-school" | "after-school" | "at-home" | "anywhere".',
+    '5. Resolve all dates ("tomorrow", "this Friday", etc.) to strict YYYY-MM-DD relative to today. Use empty arrays [] when a section has no items.',
+    '6. Reply with ONLY valid JSON (no commentary before or after) matching this exact schema:',
+    '',
+    '```json',
+    schemaExample,
+    '```',
+    '',
+    `MESSAGES & ANNOUNCEMENTS TO ANALYZE (${messages.length}):`,
+    '',
+    formattedMessages,
+  ].join('\n');
+}
+
+function buildDayBellDigestSchemaExample(lang: AppLanguage): string {
+  return JSON.stringify(
     {
       kind: 'daybell-ai-messages-digest',
       summaryHeadline:
@@ -417,8 +492,8 @@ export function buildOwnAiMessagesDigestPrompt(params: {
           : 'One short sentence summarizing the most important updates.',
       keyTakeaways: [
         lang === 'pl'
-          ? 'Krótki konkretny punkt z najważniejszą informacją (np. data, kwota, zmiana sali, zgoda do podpisu).'
-          : 'Short concrete takeaway with the key detail (date, fee, room change, permission slip).',
+          ? 'Krótki konkretny punkt z najważniejszą informacją (np. data, strona z podręcznika, zmiana sali, zgoda do podpisu).'
+          : 'Short concrete takeaway with the key detail (date, textbook page, room change, permission slip).',
       ],
       tests: [
         {
@@ -426,7 +501,7 @@ export function buildOwnAiMessagesDigestPrompt(params: {
           subject: 'Matematyka',
           category: 'Sprawdzian',
           title: 'Funkcje kwadratowe',
-          description: 'Zakres materiału z wiadomości',
+          description: 'Zakres materiału z wiadomości / lekcji',
         },
       ],
       homework: [
@@ -455,59 +530,146 @@ export function buildOwnAiMessagesDigestPrompt(params: {
           subject: 'Wychowanie fizyczne',
           itemLabel: '',
           customDismissalTime: '',
-          reason: 'Krótki powód z wiadomości (np. odwołany WF / skrócone lekcje / przynieść coś extra)',
+          reason: 'Krótki powód (np. odwołany WF / skrócone lekcje / przynieść coś extra)',
         },
       ],
     },
     null,
     2,
   );
+}
+
+export type CapturePromptKind =
+  | 'messenger'
+  | 'discord'
+  | 'voice-snippet'
+  | 'live-transcript'
+  | 'whiteboard-photo';
+
+/**
+ * Builds a tailored zero-cost Own-AI prompt for Universal Chat Drops (Messenger/Discord),
+ * In-Class Voice Snippets, Continuous Live Lesson Transcripts, and Whiteboard/Worksheet Photo Snaps.
+ * Output matches DayBell's unified `daybell-ai-messages-digest` JSON schema.
+ */
+export function buildOwnAiCapturePrompt(params: {
+  captureKind: CapturePromptKind;
+  rawText: string;
+  subjectHint?: string;
+  channelLabel?: string;
+  hasAttachedImage?: boolean;
+  timetableSubjects: string[];
+  todayYmd: string;
+  lang: AppLanguage;
+}): string {
+  const {
+    captureKind,
+    rawText,
+    subjectHint,
+    channelLabel,
+    hasAttachedImage,
+    timetableSubjects,
+    todayYmd,
+    lang,
+  } = params;
+
+  const uniqueSubjects = Array.from(new Set(timetableSubjects.map((s) => s.trim()).filter(Boolean)));
+  const subjectList = uniqueSubjects.length > 0 ? uniqueSubjects.join(', ') : '(brak / none)';
+  const schemaExample = buildDayBellDigestSchemaExample(lang);
+  const trimmedBody = rawText.trim().slice(0, 12000);
+
+  const contextLinesPl: Record<CapturePromptKind, string> = {
+    messenger:
+      'Poniżej jest wklejony fragment grupowego czatu klasowego z Messengera. Odfiltruj memy, żarty i luźne pogaduszki — wyciągnij wyłącznie realne zadania domowe, sprawdziany/kartkówki, zastępstwa/odwołania, zbiórki oraz rzeczy do zabrania.',
+    discord:
+      'Poniżej jest fragment czatu z klasowego serwera Discord. Odfiltruj spam i luźne rozmowy — wyciągnij wyłącznie realne zadania domowe, sprawdziany/kartkówki, zmiany w planie i ważne ogłoszenia.',
+    'voice-snippet':
+      'Poniżej jest szybka notatka głosowa nagrana podczas/po lekcji (rozpoznawanie mowy może zawierać drobne literówki fonetyczne — popraw je kontekstowo). Wyciągnij zapowiedziane kartkówki, sprawdziany, numery zadań/stron i rzeczy do przyniesienia.',
+    'live-transcript':
+      'Poniżej jest transkrypcja na żywo z lekcji (mowa potoczna może zawierać błędy rozpoznawania). Zwróć szczególną uwagę na fragmenty oznaczone [WAŻNE] / [PIN]. Przygotuj krótki skrót najważniejszych informacji organizacyjnych i tematycznych oraz wyciągnij wszystkie terminy, prace domowe i sprawdziany.',
+    'whiteboard-photo':
+      'Dołączam zdjęcie tablicy szkolnej / karty pracy / planu (lub zrzutu ekranu). Odczytaj uważnie cały tekst ze zdjęcia (daty, strony podręcznika, numery zadań, tematy sprawdzianów, materiały do przyniesienia) oraz uwzględnij ewentualne dodatkowe notatki poniżej.',
+  };
+
+  const contextLinesEn: Record<CapturePromptKind, string> = {
+    messenger:
+      'Below is a pasted chunk from our class Messenger group chat. Filter out jokes and casual chatter — extract only real homework, exams/quizzes, cancellations, fees/forms, and items to bring.',
+    discord:
+      'Below is a chunk from our class Discord server. Filter out spam and off-topic chat — extract only real homework, exams/quizzes, schedule changes, and important notices.',
+    'voice-snippet':
+      'Below is a quick voice dictation captured during/after class (speech-to-text may have minor transcription quirks — fix them from context). Extract announced quizzes, exams, textbook page/exercise numbers, and supplies to bring.',
+    'live-transcript':
+      'Below is a live speech transcript from a class lesson (may contain speech-to-text noise). Pay extra attention to lines marked [PIN] / [WAŻNE]. Summarize key takeaways and extract every announced homework, exam/quiz date, and action item.',
+    'whiteboard-photo':
+      'I am attaching a photo of the classroom whiteboard / worksheet / screenshot. Read all handwritten or printed text from the attached image (dates, page numbers, exercise numbers, exam topics, required supplies) plus any extra notes below.',
+  };
+
+  const imageLine = hasAttachedImage
+    ? tr(
+        lang,
+        'WAŻNE: Do tej wiadomości wklejam/dołączam również ZDJĘCIE / ZRZUT EKRANU — przeanalizuj jego treść razem z poniższym tekstem.',
+        'IMPORTANT: I am also attaching a PHOTO / SCREENSHOT with this message — analyze the image together with the text below.',
+      )
+    : null;
+
+  const subjectLine = subjectHint
+    ? tr(lang, `Domyślny przedmiot tej notatki: ${subjectHint}`, `Default subject for this capture: ${subjectHint}`)
+    : null;
+
+  const channelLine = channelLabel
+    ? tr(lang, `Kanał / źródło: ${channelLabel}`, `Channel / source: ${channelLabel}`)
+    : null;
 
   if (lang === 'pl') {
     return [
-      'Jesteś asystentem ucznia w aplikacji DayBell. Przeanalizuj poniższe nieprzeczytane wiadomości i ogłoszenia szkolne z Librusa.',
+      'Jesteś asystentem ucznia w aplikacji DayBell.',
+      contextLinesPl[captureKind],
+      imageLine,
       `Dzisiejsza data: ${todayYmd}`,
+      subjectLine,
+      channelLine,
       `Przedmioty z mojego planu lekcji (używaj dokładnie tych nazw, jeśli pasują): ${subjectList}`,
       '',
-      'ZADANIE:',
-      '1. Napisz zwięzłe, przyjazne podsumowanie najważniejszych spraw (summaryHeadline + 2–6 krótkich punktów keyTakeaways) dla kogoś, komu nie chce się czytać wszystkich długich wiadomości.',
-      '2. Wyciągnij WSZYSTKIE konkretne terminy, sprawdziany/kartkówki (tests), zadania domowe i potrzebne rzeczy do spakowania (homework), jednorazowe sprawy/zgody/opłaty (tasks) oraz zmiany w planie / odwołania / dodatkowe rzeczy do zabrania (exemptions).',
-      '3. Dla exemptions używaj wyłącznie kind: "skip-subject" (odwołana lekcja), "skip-item" (czego nie brać), "add-item" (co dodatkowego zabrać), lub "early-dismissal" (wcześniejsze wyjście ze szkoły, podaj customDismissalTime "HH:MM").',
-      '4. Dla tasks używaj priority: "urgent" lub "normal" oraz location: "at-school" | "after-school" | "at-home" | "anywhere".',
-      '5. Wszystkie daty podaj w formacie YYYY-MM-DD (przelicz "jutro", "w piątek", "za tydzień" względem dzisiejszej daty). Jeśli dana tablica nie ma elementów, zwróć pustą tablicę [].',
-      '6. Zwróć WYŁĄCZNIE poprawny obiekt JSON (bez dodatkowego komentarza przed ani po) w dokładnie poniższym formacie:',
+      'ZASADY:',
+      '1. Zwróć krótkie podsumowanie najważniejszych ustaleń (summaryHeadline + 2–6 konkretnych punktów keyTakeaways).',
+      '2. Przelicz wszystkie względne daty ("jutro", "w czwartek", "za tydzień") na format YYYY-MM-DD względem dzisiejszej daty.',
+      '3. Dla exemptions używaj wyłącznie kind: "skip-subject" | "skip-item" | "add-item" | "early-dismissal".',
+      '4. Dla tasks używaj priority: "urgent" | "normal" i location: "at-school" | "after-school" | "at-home" | "anywhere".',
+      '5. Zwróć WYŁĄCZNIE poprawny obiekt JSON w poniższym formacie (bez tekstu przed ani po):',
       '',
       '```json',
       schemaExample,
       '```',
       '',
-      `WIADOMOŚCI I OGŁOSZENIA DO PRZEANALIZOWANIA (${messages.length}):`,
-      '',
-      formattedMessages,
-    ].join('\n');
+      trimmedBody ? `TREŚĆ DO PRZEANALIZOWANIA:\n${trimmedBody}` : 'TREŚĆ DO PRZEANALIZOWANIA: (patrz dołączone zdjęcie / zrzut ekranu)',
+    ]
+      .filter((line): line is string => line !== null)
+      .join('\n');
   }
 
   return [
-    'You are a student assistant for the DayBell school planner app. Analyze the unread Librus school messages and announcements below.',
+    'You are a student assistant for the DayBell school planner app.',
+    contextLinesEn[captureKind],
+    imageLine,
     `Today's date: ${todayYmd}`,
+    subjectLine,
+    channelLine,
     `My timetable subjects (use these exact names when matching): ${subjectList}`,
     '',
-    'INSTRUCTIONS:',
-    '1. Write a concise, scannable TL;DR summary of the important stuff (summaryHeadline + 2–6 short keyTakeaways) so I can catch up without reading every wall of text.',
-    '2. Extract ALL concrete exams/quizzes (tests), homework and required supplies (homework), one-off errands/forms/fees (tasks), and schedule changes / cancellations / extra items to pack (exemptions).',
-    '3. For exemptions, use only kind: "skip-subject" (cancelled class), "skip-item" (leave item home), "add-item" (pack extra item), or "early-dismissal" (include customDismissalTime "HH:MM").',
-    '4. For tasks, use priority: "urgent" or "normal" and location: "at-school" | "after-school" | "at-home" | "anywhere".',
-    '5. Resolve all dates ("tomorrow", "this Friday", etc.) to strict YYYY-MM-DD relative to today. Use empty arrays [] when a section has no items.',
-    '6. Reply with ONLY valid JSON (no commentary before or after) matching this exact schema:',
+    'RULES:',
+    '1. Write a concise TL;DR summary (summaryHeadline + 2–6 concrete keyTakeaways).',
+    '2. Resolve all relative dates ("tomorrow", "next Thursday", etc.) to strict YYYY-MM-DD relative to today.',
+    '3. For exemptions, use only kind: "skip-subject" | "skip-item" | "add-item" | "early-dismissal".',
+    '4. For tasks, use priority: "urgent" | "normal" and location: "at-school" | "after-school" | "at-home" | "anywhere".',
+    '5. Reply with ONLY valid JSON matching this exact schema (no commentary before or after):',
     '',
     '```json',
     schemaExample,
     '```',
     '',
-    `MESSAGES & ANNOUNCEMENTS TO ANALYZE (${messages.length}):`,
-    '',
-    formattedMessages,
-  ].join('\n');
+    trimmedBody ? `CONTENT TO ANALYZE:\n${trimmedBody}` : 'CONTENT TO ANALYZE: (see attached photo / screenshot)',
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\n');
 }
 
 const VALID_LOCATIONS = new Set<TaskLocationConstraint>([

@@ -18,6 +18,7 @@ import {
   LayoutList,
   Loader2,
   Megaphone,
+  Mic,
   PackageMinus,
   Plus,
   RefreshCw,
@@ -167,6 +168,7 @@ interface MomentShortsPageProps {
   onToggleMessageDismissed?: (messageId: string, dismissed: boolean) => void;
   onConvertMessage?: (draft: MessageConvertDraft) => void;
   onOpenInbox?: () => void;
+  onOpenQuestCapture?: (tab?: 'chat-drop' | 'class-capture') => void;
 }
 
 export function MomentShortsPage({
@@ -218,6 +220,7 @@ export function MomentShortsPage({
   onToggleMessageDismissed,
   onConvertMessage,
   onOpenInbox,
+  onOpenQuestCapture,
 }: MomentShortsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const viewMode: FeedViewMode = settings.feedViewMode === 'focus' ? 'focus' : 'plan';
@@ -606,6 +609,17 @@ export function MomentShortsPage({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenQuestCapture && (
+              <button
+                type="button"
+                onClick={() => onOpenQuestCapture('class-capture')}
+                title={tr(lang, 'Przechwyć na lekcji (głos lub tablica)', 'In-Class Capture (voice or whiteboard)')}
+                className="inline-flex items-center gap-1.5 px-2.5 min-h-[34px] text-xs font-semibold rounded-lg border bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-blue-600 dark:text-blue-400 hover:border-blue-500 transition-colors whitespace-nowrap"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{tr(lang, 'Na lekcji', 'Capture')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onUpdateSettings({ showLessonsInFeed: !settings.showLessonsInFeed })}

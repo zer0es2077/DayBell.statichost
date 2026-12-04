@@ -16,6 +16,7 @@ import {
   Loader2,
   Mail,
   Megaphone,
+  Mic,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -36,6 +37,7 @@ import {
   analyzeMessageLinks,
   buildOwnAiMessagesDigestPrompt,
   compareMessagesNewestFirst,
+  formatMessageChannelLabel,
   getMessagesAfterLastRead,
 } from '../utils/messageLinker';
 
@@ -54,12 +56,24 @@ interface MessagesViewProps {
   onConvertMessage: (draft: MessageConvertDraft) => void;
   onOpenAiCatchUpPaste: (targetMessageIds: string[]) => void;
   onOpenLastAiSummary?: () => void;
+  onOpenQuestCapture?: (tab?: 'chat-drop' | 'class-capture') => void;
   todayYmd: string;
   ownerAiUnlocked: boolean;
   lang: AppLanguage;
 }
 
-type MessageFilter = 'all' | 'unread' | 'announcement' | 'message' | 'hidden';
+type MessageFilter =
+  | 'all'
+  | 'unread'
+  | 'announcement'
+  | 'message'
+  | 'librus'
+  | 'discord'
+  | 'messenger'
+  | 'classroom'
+  | 'gmail'
+  | 'captures'
+  | 'hidden';
 
 export function MessagesView({
   messages,
@@ -76,6 +90,7 @@ export function MessagesView({
   onConvertMessage,
   onOpenAiCatchUpPaste,
   onOpenLastAiSummary,
+  onOpenQuestCapture,
   todayYmd,
   ownerAiUnlocked,
   lang,
@@ -128,9 +143,16 @@ export function MessagesView({
   const filteredMessages = useMemo(() => {
     const baseList = filter === 'hidden' ? hiddenMessages : activeMessages;
     return baseList.filter((m) => {
+      const ch = m.channel || 'librus';
       if (filter === 'unread' && m.unread === false) return false;
       if (filter === 'announcement' && m.kind !== 'announcement') return false;
       if (filter === 'message' && m.kind !== 'message') return false;
+      if (filter === 'librus' && ch !== 'librus') return false;
+      if (filter === 'discord' && ch !== 'discord') return false;
+      if (filter === 'messenger' && ch !== 'messenger') return false;
+      if (filter === 'classroom' && ch !== 'classroom') return false;
+      if (filter === 'gmail' && ch !== 'gmail') return false;
+      if (filter === 'captures' && ch !== 'voice' && ch !== 'whiteboard') return false;
       if (!search.trim()) return true;
       const q = search.toLowerCase();
       const summary = digest?.messageSummaries[m.id];
@@ -138,10 +160,36 @@ export function MessagesView({
         m.title.toLowerCase().includes(q) ||
         m.author.toLowerCase().includes(q) ||
         m.body.toLowerCase().includes(q) ||
+        (m.channelDetail?.toLowerCase().includes(q) ?? false) ||
         (summary?.summary.toLowerCase().includes(q) ?? false)
       );
     });
   }, [activeMessages, hiddenMessages, filter, search, digest]);
+
+  const dynamicSourceFilters = useMemo(() => {
+    const counts = {
+      discord: 0,
+      messenger: 0,
+      classroom: 0,
+      gmail: 0,
+      captures: 0,
+    };
+    for (const m of activeMessages) {
+      const ch = m.channel || 'librus';
+      if (ch === 'discord') counts.discord += 1;
+      else if (ch === 'messenger') counts.messenger += 1;
+      else if (ch === 'classroom') counts.classroom += 1;
+      else if (ch === 'gmail') counts.gmail += 1;
+      else if (ch === 'voice' || ch === 'whiteboard') counts.captures += 1;
+    }
+    const tabs: Array<[MessageFilter, string, number]> = [];
+    if (counts.discord > 0) tabs.push(['discord', 'Discord', counts.discord]);
+    if (counts.messenger > 0) tabs.push(['messenger', 'Messenger', counts.messenger]);
+    if (counts.classroom > 0) tabs.push(['classroom', 'Classroom', counts.classroom]);
+    if (counts.gmail > 0) tabs.push(['gmail', 'Gmail', counts.gmail]);
+    if (counts.captures > 0) tabs.push(['captures', tr(lang, 'Z lekcji', 'In-Class'), counts.captures]);
+    return tabs;
+  }, [activeMessages, lang]);
 
   const handleCopyForAi = async () => {
     if (aiTargetMessages.length === 0) return;
@@ -227,6 +275,16 @@ export function MessagesView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenQuestCapture && (
+              <button
+                type="button"
+                onClick={() => onOpenQuestCapture('chat-drop')}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/70 hover:border-blue-500 rounded-xl whitespace-nowrap"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                {tr(lang, 'Czat / Głos', 'Capture')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowAddForm((v) => !v)}
@@ -403,6 +461,7 @@ export function MessagesView({
                 tr(lang, 'Wiadomości', 'Messages'),
                 activeMessages.filter((m) => m.kind === 'message').length,
               ],
+              ...dynamicSourceFilters,
               ['hidden', tr(lang, 'Ukryte', 'Hidden'), hiddenMessages.length],
             ] as Array<[MessageFilter, string, number]>
           ).map(([id, label, count]) => (
@@ -523,6 +582,15 @@ export function MessagesView({
                             {msg.title}
                           </h4>
                           <div className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            {msg.channel && msg.channel !== 'librus' && (
+                              <>
+                                <span className="font-semibold text-slate-700 dark:text-zinc-300">
+                                  {formatMessageChannelLabel(msg.channel, lang)}
+                                  {msg.channelDetail ? ` ${msg.channelDetail}` : ''}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            )}
                             <span>{msg.author}</span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums">{dateRangeLabel}</span>

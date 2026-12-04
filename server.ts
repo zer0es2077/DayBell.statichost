@@ -388,6 +388,264 @@ async function startServer() {
     }
   });
 
+  // Per-IP rate limiter for read-only Discord channel sync requests
+  const discordSyncByIp = new Map<string, { count: number; resetAt: number }>();
+  const MAX_DISCORD_SYNCS_PER_WINDOW = 15;
+  const DISCORD_SYNC_WINDOW_MS = 15 * 60 * 1000;
+  const DISCORD_SNOWFLAKE_RE = /^\d{17,21}$/;
+
+  function checkDiscordRateLimit(ip: string): { allowed: boolean; retryMinutes?: number } {
+    const now = Date.now();
+    const entry = discordSyncByIp.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      discordSyncByIp.set(ip, { count: 1, resetAt: now + DISCORD_SYNC_WINDOW_MS });
+      return { allowed: true };
+    }
+    if (entry.count >= MAX_DISCORD_SYNCS_PER_WINDOW) {
+      return { allowed: false, retryMinutes: Math.ceil((entry.resetAt - now) / 60000) };
+    }
+    entry.count += 1;
+    return { allowed: true };
+  }
+
+  function getAllowedDiscordChannels(): Set<string> | null {
+    const raw = process.env.DISCORD_ALLOWED_CHANNELS?.trim();
+    if (!raw) return null;
+    const ids = raw
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => DISCORD_SNOWFLAKE_RE.test(s));
+    return ids.length > 0 ? new Set(ids) : null;
+  }
+
+  function sanitizeDiscordText(input: string): string {
+    return input
+      .replace(/\r\n?/g, '\n')
+      .replace(/<@!?\d+>/g, '@user')
+      .replace(/<@&\d+>/g, '@role')
+      .replace(/<#\d+>/g, '#channel')
+      .replace(/<a?:([a-zA-Z0-9_]{1,32}):\d+>/g, ':$1:')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim();
+  }
+
+  function formatDiscordTimestamp(iso: string | undefined): string {
+    if (!iso) return new Date().toISOString().slice(0, 10);
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return new Date().toISOString().slice(0, 10);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    const hh = String(dt.getHours()).padStart(2, '0');
+    const mm = String(dt.getMinutes()).padStart(2, '0');
+    return `${y}-${m}-${d} ${hh}:${mm}`;
+  }
+
+  // Discord read-only bot sync capability status (never leaks token)
+  app.get('/api/discord/status', (_req, res) => {
+    const configured = Boolean(process.env.DISCORD_BOT_TOKEN?.trim());
+    const allowlist = getAllowedDiscordChannels();
+    res.json({
+      available: true,
+      configured,
+      hasAllowlist: Boolean(allowlist),
+      allowedChannelCount: allowlist ? allowlist.size : 0,
+    });
+  });
+
+  // Read-only Discord class channel sync proxy
+  app.post('/api/discord/sync', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    const rate = checkDiscordRateLimit(ip);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many Discord sync requests. Try again in ${rate.retryMinutes ?? 15} minutes.`,
+      });
+      return;
+    }
+
+    const botToken = process.env.DISCORD_BOT_TOKEN?.trim();
+    if (!botToken) {
+      res.status(503).json({
+        error:
+          'DISCORD_BOT_TOKEN is not configured in server Secrets yet. Add your read-only Discord bot token or use Universal Chat Drop.',
+        code: 'DISCORD_TOKEN_MISSING',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      channels?: unknown;
+      limit?: unknown;
+    };
+
+    if (!Array.isArray(body?.channels) || body.channels.length === 0) {
+      res.status(400).json({ error: 'Provide at least one Discord channel ID to sync.' });
+      return;
+    }
+
+    const cleanChannels: Array<{ id: string; label: string }> = [];
+    const seenIds = new Set<string>();
+    for (const rawCh of body.channels.slice(0, 8)) {
+      if (!rawCh || typeof rawCh !== 'object') continue;
+      const obj = rawCh as { id?: unknown; label?: unknown };
+      const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+      if (!DISCORD_SNOWFLAKE_RE.test(id) || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const label =
+        typeof obj.label === 'string' && obj.label.trim()
+          ? obj.label.trim().slice(0, 48)
+          : `#${id.slice(-6)}`;
+      cleanChannels.push({ id, label });
+    }
+
+    if (cleanChannels.length === 0) {
+      res.status(400).json({
+        error: 'Enter valid numeric Discord Channel IDs (17–21 digits, copy via Developer Mode).',
+      });
+      return;
+    }
+
+    const allowlist = getAllowedDiscordChannels();
+    if (allowlist) {
+      const forbidden = cleanChannels.find((ch) => !allowlist.has(ch.id));
+      if (forbidden) {
+        res.status(403).json({
+          error: `Channel ${forbidden.label} (${forbidden.id}) is not in the server DISCORD_ALLOWED_CHANNELS allowlist.`,
+        });
+        return;
+      }
+    }
+
+    const rawLimit = typeof body.limit === 'number' ? Math.round(body.limit) : 20;
+    const limit = Math.max(5, Math.min(50, Number.isFinite(rawLimit) ? rawLimit : 20));
+
+    interface RawDiscordMessage {
+      id?: string;
+      content?: string;
+      timestamp?: string;
+      author?: { username?: string; global_name?: string; bot?: boolean };
+      embeds?: Array<{ title?: string; description?: string }>;
+      attachments?: Array<{ filename?: string; content_type?: string }>;
+    }
+
+    const syncedMessages: SchoolMessage[] = [];
+    const channelResults: Array<{ id: string; label: string; count: number; error?: string }> = [];
+
+    for (const ch of cleanChannels) {
+      try {
+        const discordUrl = `https://discord.com/api/v10/channels/${ch.id}/messages?limit=${limit}`;
+        const response = await fetch(discordUrl, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bot ${botToken}`,
+            'User-Agent': 'DayBellStudentPlanner/1.0',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+
+        if (!response.ok) {
+          const hint =
+            response.status === 401
+              ? 'Invalid DISCORD_BOT_TOKEN.'
+              : response.status === 403
+                ? 'Bot lacks Read Messages / View Channel permission on this channel.'
+                : response.status === 404
+                  ? 'Channel not found or bot is not in that server.'
+                  : `Discord API returned HTTP ${response.status}.`;
+          channelResults.push({ id: ch.id, label: ch.label, count: 0, error: hint });
+          continue;
+        }
+
+        const rawList = (await response.json()) as unknown;
+        if (!Array.isArray(rawList)) {
+          channelResults.push({ id: ch.id, label: ch.label, count: 0, error: 'Unexpected Discord response.' });
+          continue;
+        }
+
+        const isNoticeChannel = /ogłosz|oglosz|announc|ważn|wazn|info|sprawdzian|news|pin/i.test(
+          ch.label,
+        );
+        let addedForChannel = 0;
+
+        for (const item of rawList as RawDiscordMessage[]) {
+          if (!item || typeof item.id !== 'string' || !DISCORD_SNOWFLAKE_RE.test(item.id)) continue;
+
+          const parts: string[] = [];
+          const cleanContent = typeof item.content === 'string' ? sanitizeDiscordText(item.content) : '';
+          if (cleanContent) parts.push(cleanContent);
+
+          if (Array.isArray(item.embeds)) {
+            for (const emb of item.embeds.slice(0, 3)) {
+              const embTitle = typeof emb?.title === 'string' ? sanitizeDiscordText(emb.title) : '';
+              const embDesc =
+                typeof emb?.description === 'string' ? sanitizeDiscordText(emb.description) : '';
+              if (embTitle || embDesc) {
+                parts.push([embTitle, embDesc].filter(Boolean).join('\n'));
+              }
+            }
+          }
+
+          if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+            const fileNames = item.attachments
+              .map((a) => (typeof a?.filename === 'string' ? a.filename.slice(0, 80) : ''))
+              .filter(Boolean)
+              .slice(0, 4);
+            if (fileNames.length > 0) {
+              parts.push(`[Attachments: ${fileNames.join(', ')}]`);
+            }
+          }
+
+          const fullBody = parts.join('\n\n').trim().slice(0, 3500);
+          if (!fullBody) continue;
+
+          const firstLine = fullBody.split('\n').find((l) => l.trim().length > 0) || fullBody;
+          const title = firstLine.trim().slice(0, 110);
+          const author =
+            (typeof item.author?.global_name === 'string' && item.author.global_name.trim()) ||
+            (typeof item.author?.username === 'string' && item.author.username.trim()) ||
+            'Discord';
+
+          syncedMessages.push({
+            id: `discord-${item.id}`,
+            externalId: `discord:${ch.id}:${item.id}`,
+            kind: isNoticeChannel ? 'announcement' : 'message',
+            title,
+            author: author.slice(0, 80),
+            date: formatDiscordTimestamp(item.timestamp),
+            body: fullBody,
+            unread: true,
+            source: 'import',
+            channel: 'discord',
+            channelDetail: ch.label,
+          });
+          addedForChannel += 1;
+        }
+
+        channelResults.push({ id: ch.id, label: ch.label, count: addedForChannel });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error contacting Discord.';
+        channelResults.push({ id: ch.id, label: ch.label, count: 0, error: msg });
+      }
+    }
+
+    const allFailed =
+      channelResults.length > 0 && channelResults.every((r) => Boolean(r.error));
+    if (allFailed) {
+      res.status(502).json({
+        error: channelResults[0]?.error || 'Could not read messages from Discord.',
+        channelResults,
+      });
+      return;
+    }
+
+    res.json({
+      messages: syncedMessages,
+      syncedAt: new Date().toISOString(),
+      channelResults,
+    });
+  });
+
   // Protect ALL built-in AI endpoints behind Owner PIN auth
   app.use('/api/ai', requireOwnerAiAuth);
 

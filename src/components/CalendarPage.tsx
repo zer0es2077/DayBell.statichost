@@ -95,6 +95,7 @@ interface CalendarPageProps {
   onConvertMessage: (draft: MessageConvertDraft) => void;
   onOpenAiCatchUpPaste: (targetMessageIds: string[]) => void;
   onOpenLastAiSummary: () => void;
+  onOpenQuestCapture?: (tab?: 'chat-drop' | 'class-capture') => void;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -168,6 +169,7 @@ export function CalendarPage({
   onConvertMessage,
   onOpenAiCatchUpPaste,
   onOpenLastAiSummary,
+  onOpenQuestCapture,
 }: CalendarPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const [subView, setSubViewState] = useState<ScheduleSubView>(initialSubView ?? 'week');
@@ -1286,6 +1288,7 @@ export function CalendarPage({
             onConvertMessage={onConvertMessage}
             onOpenAiCatchUpPaste={onOpenAiCatchUpPaste}
             onOpenLastAiSummary={onOpenLastAiSummary}
+            onOpenQuestCapture={onOpenQuestCapture}
             todayYmd={todayYmd}
             ownerAiUnlocked={ownerAiUnlocked}
             lang={lang}

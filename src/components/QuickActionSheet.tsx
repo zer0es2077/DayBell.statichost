@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Clock,
   FileWarning,
+  MessageSquare,
+  Mic,
   Sparkles,
   Upload,
   X,
@@ -22,6 +24,7 @@ interface QuickActionSheetProps {
   onAddLesson: () => void;
   onAddRoutineBlock: () => void;
   onOpenImport: () => void;
+  onOpenQuestCapture: (tab: 'chat-drop' | 'class-capture') => void;
 }
 
 export function QuickActionSheet({
@@ -32,10 +35,41 @@ export function QuickActionSheet({
   onAddLesson,
   onAddRoutineBlock,
   onOpenImport,
+  onOpenQuestCapture,
 }: QuickActionSheetProps) {
   if (!open) return null;
 
   const actions = [
+    {
+      id: 'class-capture',
+      title: tr(lang, 'Na lekcji: Głos lub zdjęcie tablicy', 'In-Class: Voice or Whiteboard Snap'),
+      subtitle: tr(
+        lang,
+        'Dyktuj kartkówkę, transkrybuj lekcję na żywo lub zrób zdjęcie tablicy',
+        'Dictate a quiz, run live transcript, or snap the whiteboard',
+      ),
+      icon: Mic,
+      tone: 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60',
+      onClick: () => {
+        onClose();
+        onOpenQuestCapture('class-capture');
+      },
+    },
+    {
+      id: 'chat-drop',
+      title: tr(lang, 'Wklej czat (Messenger / Discord)', 'Chat Drop (Messenger / Discord)'),
+      subtitle: tr(
+        lang,
+        'Wklej rozmowę lub screena z grupy klasy → darmowy skrót dla AI',
+        'Paste class chat or screenshot → free Own-AI quest extraction',
+      ),
+      icon: MessageSquare,
+      tone: 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60',
+      onClick: () => {
+        onClose();
+        onOpenQuestCapture('chat-drop');
+      },
+    },
     {
       id: 'homework',
       title: tr(lang, 'Praca domowa', 'Homework'),

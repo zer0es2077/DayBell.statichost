@@ -38,6 +38,15 @@ export interface SchoolTest {
   externalId?: string;
 }
 
+export type MessageSourceChannel =
+  | 'librus'
+  | 'discord'
+  | 'messenger'
+  | 'classroom'
+  | 'gmail'
+  | 'voice'
+  | 'whiteboard';
+
 export interface SchoolMessage {
   id: string;
   kind: 'message' | 'announcement';
@@ -49,6 +58,8 @@ export interface SchoolMessage {
   unread?: boolean;
   dismissed?: boolean;
   source: 'import' | 'manual';
+  channel?: MessageSourceChannel; // Defaults to 'librus' for legacy messages
+  channelDetail?: string; // e.g., "#sprawdziany", "Historia · 10:45", course name
   externalId?: string;
 }
 
@@ -342,6 +353,30 @@ export interface UserSettings {
   personalTimeBlocks?: PersonalTimeBlock[]; // Strictly private carved-out daily time blocks (never shared with class)
   freeTimeMinutes?: number; // Desired free time placed automatically between homework and test prep (default 30)
   librusSync?: LibrusSyncSettings; // Automated Librus Synergia sync preferences (never stores passwords/passphrases)
+  discordSync?: DiscordSyncSettings; // Read-only Discord class channel sync config (never stores bot tokens)
+  googleSchoolSync?: GoogleSchoolSyncSettings; // Google Classroom & Gmail school sync preferences
+}
+
+export interface DiscordChannelConfig {
+  id: string; // Discord channel snowflake ID (digits only)
+  label: string; // Friendly name e.g. "#ogłoszenia" or "#sprawdziany"
+}
+
+export interface DiscordSyncSettings {
+  enabled: boolean;
+  channels: DiscordChannelConfig[];
+  maxMessagesPerChannel: number; // Default 20 (clamped 5..50)
+  lastSyncedAt?: string | null;
+  lastAddedCount?: number;
+}
+
+export interface GoogleSchoolSyncSettings {
+  syncClassroomAssignments: boolean;
+  syncClassroomAnnouncements: boolean;
+  syncGmail: boolean;
+  gmailQuery: string;
+  selectedCourseIds: string[];
+  lastSyncedAt?: string | null;
 }
 
 export type LibrusSyncMode = 'github-feed' | 'server-live' | 'bookmarklet';

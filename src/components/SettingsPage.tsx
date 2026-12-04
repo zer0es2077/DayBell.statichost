@@ -18,6 +18,8 @@ import type {
   AppTheme,
   CommutePlace,
   DayOfWeek,
+  DiscordSyncSettings,
+  GoogleSchoolSyncSettings,
   LessonSlot,
   LibrusSyncDiffSummary,
   LibrusSyncSettings,
@@ -37,8 +39,17 @@ import {
 } from './GoogleDriveSyncPanel';
 import type { OwnerPinState } from './HomeImportPage';
 import { LibrusAutoSyncPanel } from './LibrusAutoSyncPanel';
+import { DiscordSyncPanel } from './DiscordSyncPanel';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
 import type { LibrusServerStatus } from '../services/librusAutoSync';
+import type {
+  DiscordChannelSyncResult,
+  DiscordServerStatus,
+} from '../services/discordSync';
+import type {
+  GoogleClassroomCourse,
+  GoogleSchoolSyncSummary,
+} from '../services/googleSchoolSync';
 
 export type SettingsTab = 'general' | 'sync' | 'rules' | 'kits' | 'routine';
 
@@ -102,6 +113,22 @@ interface SettingsPageProps {
   }) => Promise<void>;
   onImportBookmarkletRaw: (raw: string) => Promise<void>;
   initialOpenLibrusSync?: boolean;
+  discordSyncSettings: DiscordSyncSettings;
+  onUpdateDiscordSyncSettings: (patch: Partial<DiscordSyncSettings>) => void;
+  discordServerStatus: DiscordServerStatus;
+  discordSyncing: boolean;
+  discordLastResults: DiscordChannelSyncResult[] | null;
+  discordSyncError: string | null;
+  onSyncDiscordNow: () => Promise<void>;
+  onOpenQuestCapture: (tab?: 'chat-drop' | 'class-capture') => void;
+  googleSchoolSettings: GoogleSchoolSyncSettings;
+  onUpdateGoogleSchoolSettings: (patch: Partial<GoogleSchoolSyncSettings>) => void;
+  classroomCourses: GoogleClassroomCourse[];
+  googleSchoolSyncing: boolean;
+  googleSchoolLastSummary: GoogleSchoolSyncSummary | null;
+  googleSchoolError: string | null;
+  onSyncGoogleSchool: () => Promise<void>;
+  onForceReconsentGoogle: () => Promise<void>;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -161,6 +188,22 @@ export function SettingsPage({
   onSyncLiveServer,
   onImportBookmarkletRaw,
   initialOpenLibrusSync,
+  discordSyncSettings,
+  onUpdateDiscordSyncSettings,
+  discordServerStatus,
+  discordSyncing,
+  discordLastResults,
+  discordSyncError,
+  onSyncDiscordNow,
+  onOpenQuestCapture,
+  googleSchoolSettings,
+  onUpdateGoogleSchoolSettings,
+  classroomCourses,
+  googleSchoolSyncing,
+  googleSchoolLastSummary,
+  googleSchoolError,
+  onSyncGoogleSchool,
+  onForceReconsentGoogle,
 }: SettingsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const theme: AppTheme = settings.theme === 'light' ? 'light' : 'dark';
@@ -168,6 +211,7 @@ export function SettingsPage({
   const [newPlaceName, setNewPlaceName] = useState('');
   const [newPlaceDays, setNewPlaceDays] = useState<DayOfWeek[]>([1, 3, 5]);
   const [showLibrusAutoSync, setShowLibrusAutoSync] = useState(Boolean(initialOpenLibrusSync));
+  const [showDiscordSync, setShowDiscordSync] = useState(false);
   const [showSyncSection, setShowSyncSection] = useState(false);
   const [showStudySection, setShowStudySection] = useState(false);
   const [showRulesSection, setShowRulesSection] = useState(false);
@@ -440,6 +484,55 @@ export function SettingsPage({
           )}
         </section>
 
+        {/* Section 2A-2: Collapsible Discord Read-Only Class Channels Sync */}
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowDiscordSync((v) => !v)}
+            className="w-full min-h-[56px] px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Kanały Discord klasy (Bot tylko do odczytu)', 'Discord Class Channels (Read-Only Bot)')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                {discordSyncSettings.channels.length > 0
+                  ? tr(
+                      lang,
+                      `${discordSyncSettings.channels.length} kanał(y): ${discordSyncSettings.channels.map((c) => c.label).join(', ')}`,
+                      `${discordSyncSettings.channels.length} channel(s): ${discordSyncSettings.channels.map((c) => c.label).join(', ')}`,
+                    )
+                  : tr(
+                      lang,
+                      'Pobieraj #ogłoszenia i #sprawdziany z serwera klasy prosto do Skrzynki ($0)',
+                      'Pull #announcements and #exams from your class server straight into Inbox ($0)',
+                    )}
+              </p>
+            </div>
+            {showDiscordSync ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showDiscordSync && (
+            <div className="p-4 sm:p-5 pt-3 border-t border-slate-100 dark:border-zinc-800">
+              <DiscordSyncPanel
+                lang={lang}
+                settings={discordSyncSettings}
+                onUpdateSettings={onUpdateDiscordSyncSettings}
+                serverStatus={discordServerStatus}
+                syncing={discordSyncing}
+                lastResults={discordLastResults}
+                syncError={discordSyncError}
+                onSyncNow={onSyncDiscordNow}
+                onOpenChatDrop={() => onOpenQuestCapture('chat-drop')}
+              />
+            </div>
+          )}
+        </section>
+
         {/* Section 2B: Collapsible Google Drive Personal & Shared Class Sync */}
         <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
           <button
@@ -449,12 +542,20 @@ export function SettingsPage({
           >
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
-                {tr(lang, 'Synchronizacja Google Drive i klasa', 'Google Drive & Shared Class Sync')}
+                {tr(
+                  lang,
+                  'Google: Drive, Classroom, Gmail i klasa',
+                  'Google: Drive, Classroom, Gmail & Class',
+                )}
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
                 {hasGoogleToken && googleUser
                   ? `${googleUser.email || googleUser.displayName || tr(lang, 'Połączono', 'Connected')}${classLink ? ` · ${classLink.className}` : ''}`
-                  : tr(lang, 'Kopia osobista i wspólny plan klasy', 'Personal cloud backup & shared class sync')}
+                  : tr(
+                      lang,
+                      'Kopia osobista, wspólny plan klasy, Classroom i szkolny Gmail',
+                      'Personal backup, shared class, Classroom assignments & school Gmail',
+                    )}
               </p>
             </div>
             {showSyncSection ? (
@@ -483,6 +584,14 @@ export function SettingsPage({
                 onPullSharedClass={onPullSharedClass}
                 onPushSharedClass={onPushSharedClass}
                 onLeaveSharedClass={onLeaveSharedClass}
+                googleSchoolSettings={googleSchoolSettings}
+                onUpdateGoogleSchoolSettings={onUpdateGoogleSchoolSettings}
+                classroomCourses={classroomCourses}
+                googleSchoolSyncing={googleSchoolSyncing}
+                googleSchoolLastSummary={googleSchoolLastSummary}
+                googleSchoolError={googleSchoolError}
+                onSyncGoogleSchool={onSyncGoogleSchool}
+                onForceReconsentGoogle={onForceReconsentGoogle}
               />
             </div>
           )}

@@ -1,21 +1,31 @@
 import { useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
+  BookOpen,
   Check,
   Cloud,
   CloudDownload,
   CloudUpload,
   Copy,
+  GraduationCap,
   Link2,
   Loader2,
   LogOut,
+  Mail,
   RefreshCw,
+  RotateCcw,
   Share2,
   ShieldCheck,
   Unlink,
   Users,
   X,
 } from 'lucide-react';
-import type { AppLanguage, SharedClassLink } from '../types';
+import type { AppLanguage, GoogleSchoolSyncSettings, SharedClassLink } from '../types';
+import {
+  DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS,
+  type GoogleClassroomCourse,
+  type GoogleSchoolSyncSummary,
+} from '../services/googleSchoolSync';
 import { tr } from '../utils/i18n';
 
 export interface GoogleAccountSummary {
@@ -57,6 +67,14 @@ interface GoogleDriveSyncPanelProps {
   onPullSharedClass: () => Promise<void>;
   onPushSharedClass: () => Promise<void>;
   onLeaveSharedClass: () => void;
+  googleSchoolSettings: GoogleSchoolSyncSettings;
+  onUpdateGoogleSchoolSettings: (patch: Partial<GoogleSchoolSyncSettings>) => void;
+  classroomCourses: GoogleClassroomCourse[];
+  googleSchoolSyncing: boolean;
+  googleSchoolLastSummary: GoogleSchoolSyncSummary | null;
+  googleSchoolError: string | null;
+  onSyncGoogleSchool: () => Promise<void>;
+  onForceReconsentGoogle: () => Promise<void>;
 }
 
 function formatSyncTimestamp(iso: string | null | undefined, lang: AppLanguage): string {
@@ -115,6 +133,14 @@ export function GoogleDriveSyncPanel({
   onPullSharedClass,
   onPushSharedClass,
   onLeaveSharedClass,
+  googleSchoolSettings,
+  onUpdateGoogleSchoolSettings,
+  classroomCourses,
+  googleSchoolSyncing,
+  googleSchoolLastSummary,
+  googleSchoolError,
+  onSyncGoogleSchool,
+  onForceReconsentGoogle,
 }: GoogleDriveSyncPanelProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -336,27 +362,27 @@ export function GoogleDriveSyncPanel({
           </div>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-50">
-              {tr(lang, 'Konto Google Drive', 'Google Drive Account')}
+              {tr(lang, 'Konto Google (Drive, Classroom i Gmail)', 'Google Account (Drive, Classroom & Gmail)')}
             </h2>
             {hasToken && googleUser ? (
               <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
                 {googleUser.displayName ? `${googleUser.displayName} · ` : ''}
-                {googleUser.email || tr(lang, 'Połączono z Dyskiem Google', 'Connected to Google Drive')}
+                {googleUser.email || tr(lang, 'Połączono z kontem Google', 'Connected to Google')}
               </p>
             ) : googleUser ? (
               <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
                 {tr(
                   lang,
-                  `Sesja Google Drive wygasła (${googleUser.email || 'konto Google'}) — zaloguj się ponownie, aby zsynchronizować.`,
-                  `Google Drive session expired (${googleUser.email || 'Google account'}) — sign in again to sync.`,
+                  `Sesja Google wygasła (${googleUser.email || 'konto Google'}) — zaloguj się ponownie, aby zsynchronizować.`,
+                  `Google session expired (${googleUser.email || 'Google account'}) — sign in again to sync.`,
                 )}
               </p>
             ) : (
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 {tr(
                   lang,
-                  'Zaloguj się przez Google, aby synchronizować swój plan między urządzeniami i współdzielić plan z klasą.',
-                  'Sign in with Google to sync your setup across devices and share a class plan with classmates.',
+                  'Zaloguj się przez Google, aby synchronizować kopię na Dysku, wspólny plan klasy, zadania z Classroom i szkolnego Gmaila.',
+                  'Sign in with Google to sync Drive backups, shared class plans, Classroom assignments, and school Gmail.',
                 )}
               </p>
             )}
@@ -741,6 +767,263 @@ export function GoogleDriveSyncPanel({
           </div>
         </section>
       </div>
+
+      {/* Card 3: Google Classroom & School Gmail (Read-Only Sync) */}
+      <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="pb-3 border-b border-slate-100 dark:border-zinc-800 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+              <GraduationCap className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>
+                {tr(
+                  lang,
+                  'Google Classroom i Gmail (Szkoła · tylko odczyt)',
+                  'Google Classroom & Gmail (School · Read-Only)',
+                )}
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+              {tr(
+                lang,
+                'Pobiera zadania z Classroom prosto do Prac domowych, a ogłoszenia z kursów i przefiltrowane maile szkolne do Skrzynki — 100% za darmo i tylko w trybie odczytu.',
+                'Pulls Classroom assignments directly into Homework and course announcements + filtered school emails into Inbox — 100% free and read-only.',
+              )}
+            </p>
+          </div>
+          <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 shrink-0">
+            {formatSyncTimestamp(googleSchoolSettings.lastSyncedAt, lang)}
+          </div>
+        </div>
+
+        {/* Toggle Sources */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label className="min-h-[44px] px-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl flex items-center gap-2.5 cursor-pointer hover:border-blue-500/60 transition-colors">
+            <input
+              type="checkbox"
+              checked={googleSchoolSettings.syncClassroomAssignments}
+              onChange={(e) =>
+                onUpdateGoogleSchoolSettings({ syncClassroomAssignments: e.target.checked })
+              }
+              className="h-4 w-4 accent-blue-600 rounded shrink-0"
+            />
+            <span className="text-xs font-medium text-slate-800 dark:text-zinc-200 flex items-center gap-1.5 min-w-0">
+              <BookOpen className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate">
+                {tr(lang, 'Zadania Classroom', 'Classroom Homework')}
+              </span>
+            </span>
+          </label>
+
+          <label className="min-h-[44px] px-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl flex items-center gap-2.5 cursor-pointer hover:border-blue-500/60 transition-colors">
+            <input
+              type="checkbox"
+              checked={googleSchoolSettings.syncClassroomAnnouncements}
+              onChange={(e) =>
+                onUpdateGoogleSchoolSettings({ syncClassroomAnnouncements: e.target.checked })
+              }
+              className="h-4 w-4 accent-blue-600 rounded shrink-0"
+            />
+            <span className="text-xs font-medium text-slate-800 dark:text-zinc-200 flex items-center gap-1.5 min-w-0">
+              <GraduationCap className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">
+                {tr(lang, 'Ogłoszenia Classroom', 'Classroom Notices')}
+              </span>
+            </span>
+          </label>
+
+          <label className="min-h-[44px] px-3 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl flex items-center gap-2.5 cursor-pointer hover:border-blue-500/60 transition-colors">
+            <input
+              type="checkbox"
+              checked={googleSchoolSettings.syncGmail}
+              onChange={(e) => onUpdateGoogleSchoolSettings({ syncGmail: e.target.checked })}
+              className="h-4 w-4 accent-blue-600 rounded shrink-0"
+            />
+            <span className="text-xs font-medium text-slate-800 dark:text-zinc-200 flex items-center gap-1.5 min-w-0">
+              <Mail className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+              <span className="truncate">{tr(lang, 'Szkolny Gmail', 'School Gmail')}</span>
+            </span>
+          </label>
+        </div>
+
+        {/* Editable Gmail Filter Query */}
+        {googleSchoolSettings.syncGmail && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="daybell-gmail-query"
+                className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400"
+              >
+                {tr(lang, 'Filtr wyszukiwania Gmail (np. domena szkoły)', 'Gmail Search Filter (e.g. school domain)')}
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateGoogleSchoolSettings({
+                    gmailQuery: DEFAULT_GOOGLE_SCHOOL_SYNC_SETTINGS.gmailQuery,
+                  })
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {tr(lang, 'Domyślny filtr', 'Reset default')}
+              </button>
+            </div>
+            <input
+              id="daybell-gmail-query"
+              type="text"
+              value={googleSchoolSettings.gmailQuery}
+              onChange={(e) => onUpdateGoogleSchoolSettings({ gmailQuery: e.target.value })}
+              placeholder="newer_than:14d (from:@szkola.edu.pl OR sprawdzian OR zadanie)"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
+            />
+          </div>
+        )}
+
+        {/* Active Classroom Courses Filter (shown once courses are discovered) */}
+        {classroomCourses.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                {tr(
+                  lang,
+                  `Kursy Google Classroom (${googleSchoolSettings.selectedCourseIds.length === 0 ? 'wszystkie' : googleSchoolSettings.selectedCourseIds.length}/${classroomCourses.length})`,
+                  `Google Classroom Courses (${googleSchoolSettings.selectedCourseIds.length === 0 ? 'all' : googleSchoolSettings.selectedCourseIds.length}/${classroomCourses.length})`,
+                )}
+              </span>
+              {googleSchoolSettings.selectedCourseIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateGoogleSchoolSettings({ selectedCourseIds: [] })}
+                  className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  {tr(lang, 'Zaznacz wszystkie', 'Include all')}
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {classroomCourses.map((course) => {
+                const allSelected = googleSchoolSettings.selectedCourseIds.length === 0;
+                const isSelected =
+                  allSelected || googleSchoolSettings.selectedCourseIds.includes(course.id);
+                return (
+                  <button
+                    key={course.id}
+                    type="button"
+                    onClick={() => {
+                      const current = googleSchoolSettings.selectedCourseIds;
+                      if (current.length === 0) {
+                        onUpdateGoogleSchoolSettings({ selectedCourseIds: [course.id] });
+                      } else if (current.includes(course.id)) {
+                        onUpdateGoogleSchoolSettings({
+                          selectedCourseIds: current.filter((id) => id !== course.id),
+                        });
+                      } else {
+                        onUpdateGoogleSchoolSettings({
+                          selectedCourseIds: [...current, course.id],
+                        });
+                      }
+                    }}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                      isSelected
+                        ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                        : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-500'
+                    }`}
+                  >
+                    {course.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Error & Permission Re-Consent Helper */}
+        {googleSchoolError && (
+          <div className="p-3 bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 rounded-xl space-y-2">
+            <div className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{googleSchoolError}</span>
+            </div>
+            <button
+              type="button"
+              disabled={signingIn || googleSchoolSyncing}
+              onClick={() => void runDirectAction('reconsent-google', onForceReconsentGoogle)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-xl"
+            >
+              <GoogleGIcon />
+              {tr(
+                lang,
+                'Odśwież i przyznaj dostęp do Classroom i Gmaila',
+                'Re-approve Classroom & Gmail Access',
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Last Sync Result Strip */}
+        {googleSchoolLastSummary && (
+          <div className="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-700 dark:text-zinc-300 tabular-nums">
+              <span>
+                {tr(lang, 'Kursy:', 'Courses:')} {googleSchoolLastSummary.coursesFound}
+              </span>
+              <span>·</span>
+              <span className="text-emerald-700 dark:text-emerald-400">
+                +{googleSchoolLastSummary.addedHomework}{' '}
+                {tr(lang, 'zadań', 'homework')}
+              </span>
+              <span>·</span>
+              <span>
+                +{googleSchoolLastSummary.addedClassroomMessages}{' '}
+                {tr(lang, 'ogłoszeń Classroom', 'Classroom posts')}
+              </span>
+              <span>·</span>
+              <span>
+                +{googleSchoolLastSummary.addedGmailMessages}{' '}
+                {tr(lang, 'maili Gmail', 'Gmail emails')}
+              </span>
+            </div>
+            {googleSchoolLastSummary.warnings.length > 0 && (
+              <div className="text-[11px] text-amber-700 dark:text-amber-400 leading-snug">
+                {googleSchoolLastSummary.warnings.join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Action Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+          <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+            {tr(
+              lang,
+              'Po synchronizacji kliknij „Kopiuj dla mojego AI” w Skrzynce, aby podsumować wszystko za 0 zł.',
+              'After syncing, tap Copy for My AI in Inbox to summarize everything for $0.',
+            )}
+          </span>
+          <button
+            type="button"
+            disabled={
+              !hasToken ||
+              isBusy ||
+              googleSchoolSyncing ||
+              (!googleSchoolSettings.syncClassroomAssignments &&
+                !googleSchoolSettings.syncClassroomAnnouncements &&
+                !googleSchoolSettings.syncGmail)
+            }
+            onClick={() => void onSyncGoogleSchool()}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
+          >
+            {googleSchoolSyncing ? (
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+            ) : (
+              <RefreshCw className="h-4 w-4 shrink-0" />
+            )}
+            {googleSchoolSyncing
+              ? tr(lang, 'Synchronizowanie...', 'Syncing...')
+              : tr(lang, 'Synchronizuj Classroom i Gmail', 'Sync Classroom & Gmail')}
+          </button>
+        </div>
+      </section>
 
       {/* Explicit Custom Confirmation Modal for All Google Drive Write Actions */}
       {pendingConfirm && (
