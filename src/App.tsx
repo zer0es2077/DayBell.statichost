@@ -1,23 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import {
+  Backpack,
   Bell,
+  CalendarCheck2,
   CalendarDays,
-  Home,
   Loader2,
-  PlaySquare,
+  Moon,
+  Plus,
   Settings,
-  Trash2,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
 import { AlertCenterDrawer } from './components/AlertCenterDrawer';
-import { CalendarPage } from './components/CalendarPage';
+import { BagPage } from './components/BagPage';
+import { CalendarPage, type ScheduleSubView } from './components/CalendarPage';
 import { ExamNotesModal } from './components/ExamNotesModal';
-import { HomeImportPage, type OwnerPinState } from './components/HomeImportPage';
+import type { OwnerPinState } from './components/HomeImportPage';
+import { ImportModal } from './components/ImportModal';
 import { MessagesView } from './components/MessagesView';
 import { MomentShortsPage } from './components/MomentShortsPage';
+import { QuickActionSheet } from './components/QuickActionSheet';
 import { QuickCaptureBar } from './components/QuickCaptureBar';
-import { SettingsPage, type SettingsTab } from './components/SettingsPage';
+import { SettingsPage } from './components/SettingsPage';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
 import type { WizardKind } from './components/StepAddWizard';
 import { createExampleSchoolWeek } from './data/sampleSchedule';
@@ -38,6 +43,17 @@ import {
   savePersonalSyncToDrive,
   verifyDriveAccess,
 } from './services/googleDriveSync';
+import {
+  DEFAULT_LIBRUS_SYNC_SETTINGS,
+  computePayloadHash,
+  decryptLibrusFeed,
+  fetchEncryptedLibrusFeed,
+  fetchLibrusServerStatus,
+  getSavedSyncPassphrase,
+  parseBookmarkletInput,
+  triggerLiveServerLibrusSync,
+  type LibrusServerStatus,
+} from './services/librusAutoSync';
 import type {
   AppLanguage,
   AppNotification,
@@ -49,6 +65,9 @@ import type {
   HomeworkItem,
   ImportBatchResult,
   LessonSlot,
+  LibrusSyncDiffSummary,
+  LibrusSyncPayload,
+  LibrusSyncSettings,
   LibrusWorkspaceData,
   ParsedCommandIntent,
   PersonalSyncPayload,
@@ -62,13 +81,12 @@ import type {
   UserSettings,
 } from './types';
 import { tr } from './utils/i18n';
+import { formatSyncDiffSummary, smartMergeLibrusSync } from './utils/librusSmartMerge';
 import {
   DEFAULT_PACKING_STEPS,
   DEFAULT_SUBJECT_KITS,
-  addDaysYmd,
   buildDailyPackingPlan,
   classifyTestsByAdvanceNotice,
-  daysBetweenYmd,
   getMondayYmd,
   getNextSchoolDayYmd,
   getPrevSchoolDayYmd,
@@ -86,6 +104,8 @@ type PageIndex = 0 | 1 | 2 | 3;
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'pl',
+  theme: 'dark',
+  feedViewMode: 'plan',
   showStudyBlocks: true,
   majorTestLeadDays: 5,
   quizLeadDays: 3,
@@ -99,6 +119,7 @@ const DEFAULT_SETTINGS: UserSettings = {
   packingSteps: DEFAULT_PACKING_STEPS,
   personalTimeBlocks: [],
   freeTimeMinutes: 30,
+  librusSync: DEFAULT_LIBRUS_SYNC_SETTINGS,
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -147,9 +168,71 @@ export default function App() {
   const [todayYmd, setTodayYmd] = useState<string>(() => getTodayYmd());
   const defaultWeekStart = useMemo(() => getMondayYmd(todayYmd), [todayYmd]);
 
-  // 0: Home (Quick Import), 1: Moment Shorts Feed, 2: Calendar, 3: Settings
-  const [activePage, setActivePage] = useState<PageIndex>(0);
-  const [feedDate, setFeedDate] = useState<string>(() => getTodayYmd());
+  // 0: Today (clean timeline), 1: Schedule (Week/Month/Upcoming), 2: Bag, 3: Settings
+  const savedNav = useMemo(() => {
+    const raw = readStorage<{
+      activePage?: number;
+      feedDate?: string;
+      savedOnYmd?: string;
+      scheduleSubView?: ScheduleSubView;
+    } | null>('daybell_nav_state_v1', null);
+    const today = getTodayYmd();
+    const page: PageIndex =
+      raw && (raw.activePage === 0 || raw.activePage === 1 || raw.activePage === 2 || raw.activePage === 3)
+        ? raw.activePage
+        : 0;
+    const restoredFeedDate =
+      raw?.feedDate &&
+      /^\d{4}-\d{2}-\d{2}$/.test(raw.feedDate) &&
+      raw.savedOnYmd === today
+        ? raw.feedDate
+        : today;
+    const subView: ScheduleSubView =
+      raw?.scheduleSubView === 'month' || raw?.scheduleSubView === 'upcoming'
+        ? raw.scheduleSubView
+        : 'week';
+    return { page, restoredFeedDate, subView };
+  }, []);
+
+  const [activePage, setActivePage] = useState<PageIndex>(savedNav.page);
+  const [feedDate, setFeedDate] = useState<string>(savedNav.restoredFeedDate);
+  const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>(savedNav.subView);
+  const [scheduleOpenLessonComposer, setScheduleOpenLessonComposer] = useState(false);
+  const [scheduleNavSeq, setScheduleNavSeq] = useState(0);
+  const [settingsOpenLibrusSync, setSettingsOpenLibrusSync] = useState(false);
+  const [settingsNavSeq, setSettingsNavSeq] = useState(0);
+
+  // Persist current tab, selected date, and schedule subview so reopening returns to the exact spot
+  useEffect(() => {
+    const persistNav = () => {
+      try {
+        window.localStorage.setItem(
+          'daybell_nav_state_v1',
+          JSON.stringify({
+            activePage,
+            feedDate,
+            savedOnYmd: todayYmd,
+            scheduleSubView,
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+    };
+    persistNav();
+    const onHide = () => persistNav();
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') persistNav();
+    };
+    window.addEventListener('pagehide', onHide);
+    window.addEventListener('beforeunload', onHide);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('beforeunload', onHide);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [activePage, feedDate, todayYmd, scheduleSubView]);
 
   // Keep todayYmd live if the student leaves DayBell open overnight
   useEffect(() => {
@@ -177,9 +260,10 @@ export default function App() {
   // Slide-over drawers / dedicated overlays
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [messagesSheetOpen, setMessagesSheetOpen] = useState(false);
+  const [quickActionSheetOpen, setQuickActionSheetOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [quickAddSheetOpen, setQuickAddSheetOpen] = useState(false);
   const [quickAddInitialKind, setQuickAddInitialKind] = useState<WizardKind | null>(null);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   const [activeNotesTestId, setActiveNotesTestId] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<UserSettings>(() => {
@@ -188,6 +272,8 @@ export default function App() {
       ...DEFAULT_SETTINGS,
       ...saved,
       language: saved.language === 'en' ? 'en' : 'pl',
+      theme: saved.theme === 'light' ? 'light' : 'dark',
+      feedViewMode: saved.feedViewMode === 'focus' ? 'focus' : 'plan',
       showStudyBlocks: saved.showStudyBlocks ?? true,
       showLessonsInFeed: saved.showLessonsInFeed ?? true,
       packingSchedule: saved.packingSchedule ?? DEFAULT_SETTINGS.packingSchedule,
@@ -206,9 +292,18 @@ export default function App() {
         typeof saved.freeTimeMinutes === 'number' && !Number.isNaN(saved.freeTimeMinutes)
           ? Math.max(0, Math.min(240, Math.round(saved.freeTimeMinutes)))
           : 30,
+      librusSync: {
+        ...DEFAULT_LIBRUS_SYNC_SETTINGS,
+        ...(saved.librusSync ?? {}),
+        scope: {
+          ...DEFAULT_LIBRUS_SYNC_SETTINGS.scope,
+          ...(saved.librusSync?.scope ?? {}),
+        },
+      },
     };
   });
   const lang: AppLanguage = settings.language || 'pl';
+  const theme = settings.theme === 'light' ? 'light' : 'dark';
 
   const [subjectKits, setSubjectKits] = useState<SubjectKit[]>(() =>
     readStorage<SubjectKit[]>('librus_pack_kits', DEFAULT_SUBJECT_KITS),
@@ -274,12 +369,27 @@ export default function App() {
   const [dismissedNotifIds, setDismissedNotifIds] = useState<Record<string, boolean>>({});
   const [toastAlert, setToastAlert] = useState<{ title: string; body: string } | null>(null);
 
+  // Automated Librus Synergia Sync state
+  const [librusServerStatus, setLibrusServerStatus] = useState<LibrusServerStatus>({
+    available: false,
+    envConfigured: false,
+    feedExists: false,
+  });
+  const [librusSyncing, setLibrusSyncing] = useState(false);
+  const [librusSyncError, setLibrusSyncError] = useState<string | null>(null);
+  const [librusLastDiff, setLibrusLastDiff] = useState<LibrusSyncDiffSummary | null>(null);
+  const [recentSyncDiff, setRecentSyncDiff] = useState<LibrusSyncDiffSummary | null>(null);
+  const lastAutoSyncCheckRef = useRef<number>(0);
+  const workspaceRef = useRef<LibrusWorkspaceData | null>(workspace);
+  workspaceRef.current = workspace;
+
   // Horizontal touch swipe tracking (strictly separated from vertical Shorts scrolling)
   const touchStartRef = useRef<{ x: number; y: number; ignore: boolean } | null>(null);
   // Forces Google's consent screen on next sign-in if the user previously skipped Drive scopes
   const needsDriveReconsentRef = useRef(false);
 
   const openQuickAdd = useCallback((initialKind?: WizardKind) => {
+    setQuickActionSheetOpen(false);
     setQuickAddInitialKind(initialKind ?? null);
     setQuickAddSheetOpen(true);
   }, []);
@@ -289,19 +399,28 @@ export default function App() {
     setQuickAddInitialKind(null);
   }, []);
 
-  const openPackingEditor = useCallback(() => {
-    setSettingsInitialTab('kits');
-    setActivePage(3);
-  }, []);
-
-  const openRoutineEditor = useCallback(() => {
-    setSettingsInitialTab('routine');
-    setActivePage(3);
-  }, []);
-
   const openSyncPanel = useCallback(() => {
-    setSettingsInitialTab('sync');
     setActivePage(3);
+  }, []);
+
+  const openLibrusAutoSyncSettings = useCallback(() => {
+    setSettingsOpenLibrusSync(true);
+    setSettingsNavSeq((n) => n + 1);
+    setActivePage(3);
+  }, []);
+
+  const openLessonComposerInSchedule = useCallback(() => {
+    setScheduleSubView('week');
+    setScheduleOpenLessonComposer(true);
+    setScheduleNavSeq((n) => n + 1);
+    setActivePage(1);
+  }, []);
+
+  const openRoutineInSchedule = useCallback(() => {
+    setScheduleSubView('week');
+    setScheduleOpenLessonComposer(false);
+    setScheduleNavSeq((n) => n + 1);
+    setActivePage(1);
   }, []);
 
   // Detect ?class=<driveFileId>&name=<className> share invite link on initial load
@@ -319,10 +438,15 @@ export default function App() {
     }
   }, []);
 
-  // Ensure dark class is always active for native controls & sync <html lang>
+  // Synchronize Tailwind dark class & browser theme-color meta tag
   useEffect(() => {
-    document.documentElement.classList.add('dark');
-  }, []);
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDark ? '#09090B' : '#F8FAFC');
+    }
+  }, [theme]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -349,6 +473,17 @@ export default function App() {
       .catch(() => {
         // Static host (Cloudflare Pages / Vercel / Netlify) — backend-only Owner AI stays hidden
       });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Check if backend live Librus sync route is available on this host
+  useEffect(() => {
+    let active = true;
+    void fetchLibrusServerStatus().then((status) => {
+      if (active) setLibrusServerStatus(status);
+    });
     return () => {
       active = false;
     };
@@ -790,15 +925,12 @@ export default function App() {
     lang,
   ]);
 
-  const nextUnfinishedCard = useMemo(
-    () => todayShortCards.find((c) => !c.completed) ?? todayShortCards[0] ?? null,
-    [todayShortCards],
-  );
   const pendingTodayCount = useMemo(
     () => todayShortCards.filter((c) => !c.completed).length,
     [todayShortCards],
   );
   const unreadAlertsCount = notifications.filter((n) => !n.read).length;
+  const unreadMessagesCount = workspace?.messages.length ?? 0;
 
   const updateWorkspace = (updater: (prev: LibrusWorkspaceData) => LibrusWorkspaceData) => {
     setWorkspace((prev) => {
@@ -846,6 +978,257 @@ export default function App() {
     },
     [lang],
   );
+
+  const librusSyncSettings: LibrusSyncSettings = useMemo(
+    () => ({
+      ...DEFAULT_LIBRUS_SYNC_SETTINGS,
+      ...(settings.librusSync ?? {}),
+      scope: {
+        ...DEFAULT_LIBRUS_SYNC_SETTINGS.scope,
+        ...(settings.librusSync?.scope ?? {}),
+      },
+    }),
+    [settings.librusSync],
+  );
+
+  const handleUpdateLibrusSyncSettings = useCallback(
+    (patch: Partial<LibrusSyncSettings>) => {
+      setSettings((prev) => {
+        const current: LibrusSyncSettings = {
+          ...DEFAULT_LIBRUS_SYNC_SETTINGS,
+          ...(prev.librusSync ?? {}),
+          scope: {
+            ...DEFAULT_LIBRUS_SYNC_SETTINGS.scope,
+            ...(prev.librusSync?.scope ?? {}),
+          },
+        };
+        return {
+          ...prev,
+          librusSync: {
+            ...current,
+            ...patch,
+            scope: {
+              ...current.scope,
+              ...(patch.scope ?? {}),
+            },
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const applyLibrusSyncPayload = useCallback(
+    async (payload: LibrusSyncPayload, options: { silent?: boolean } = {}) => {
+      const payloadHash = await computePayloadHash(payload);
+      if (
+        options.silent &&
+        librusSyncSettings.lastPayloadHash &&
+        payloadHash === librusSyncSettings.lastPayloadHash
+      ) {
+        handleUpdateLibrusSyncSettings({
+          lastSyncedAt: payload.syncedAt || new Date().toISOString(),
+        });
+        return;
+      }
+
+      const merged = smartMergeLibrusSync({
+        currentWorkspace: workspaceRef.current,
+        payload,
+        scope: librusSyncSettings.scope,
+        defaultWeekStart,
+        lang,
+      });
+
+      setWorkspace(merged.workspace);
+      setDigest(null);
+      if (merged.syncedLessonsForKits.length > 0) {
+        ensureSubjectKitsForLessons(merged.syncedLessonsForKits);
+        setSettings((prev) =>
+          prev.showLessonsInFeed ? prev : { ...prev, showLessonsInFeed: true },
+        );
+      }
+
+      setLibrusLastDiff(merged.diff);
+      if (merged.diff.totalChanges > 0) {
+        setRecentSyncDiff(merged.diff);
+      }
+      handleUpdateLibrusSyncSettings({
+        lastSyncedAt: payload.syncedAt || new Date().toISOString(),
+        lastPayloadHash: payloadHash,
+        lastSource: payload.source,
+      });
+
+      if (merged.newlyCancelledLessons.length > 0) {
+        const subjects = Array.from(
+          new Set(merged.newlyCancelledLessons.map((l) => l.subject)),
+        ).join(', ');
+        fireBrowserOrInAppAlert(
+          tr(lang, 'Odwołana lekcja (Librus)', 'Cancelled class detected (Librus)'),
+          tr(
+            lang,
+            `${subjects} — zaktualizowano plan i listę do plecaka.`,
+            `${subjects} — updated your timeline and Bag checklist automatically.`,
+          ),
+        );
+      } else if (!options.silent || merged.diff.totalChanges > 0) {
+        showToast(
+          tr(lang, 'Zsynchronizowano z Librus', 'Synced from Librus'),
+          formatSyncDiffSummary(merged.diff, lang),
+        );
+      }
+    },
+    [
+      librusSyncSettings.lastPayloadHash,
+      librusSyncSettings.scope,
+      defaultWeekStart,
+      lang,
+      ensureSubjectKitsForLessons,
+      handleUpdateLibrusSyncSettings,
+      fireBrowserOrInAppAlert,
+      showToast,
+    ],
+  );
+
+  const handleSyncEncryptedFeed = useCallback(
+    async (passphraseOverride?: string, silent = false) => {
+      const pass = (passphraseOverride ?? getSavedSyncPassphrase()).trim();
+      if (!pass) {
+        if (!silent) {
+          setLibrusSyncError(
+            tr(
+              lang,
+              'Wpisz hasło szyfrowania (DAYBELL_SYNC_PASSPHRASE), aby odszyfrować plik synchronizacji.',
+              'Enter your sync passphrase (DAYBELL_SYNC_PASSPHRASE) to decrypt the feed.',
+            ),
+          );
+        }
+        return;
+      }
+
+      setLibrusSyncing(true);
+      if (!silent) setLibrusSyncError(null);
+      try {
+        const encryptedFeed = await fetchEncryptedLibrusFeed(librusSyncSettings.feedUrl);
+        const payload = await decryptLibrusFeed(encryptedFeed, pass);
+        await applyLibrusSyncPayload(payload, { silent });
+        setLibrusSyncError(null);
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : '';
+        if (!silent) {
+          if (rawMsg === 'FEED_NOT_FOUND') {
+            setLibrusSyncError(
+              tr(
+                lang,
+                'Nie znaleziono jeszcze zaszyfrowanego pliku synchronizacji (librus-sync.enc.json). Dodaj 3 sekrety na GitHubie i uruchom raz workflow Actions.',
+                'Encrypted sync feed (librus-sync.enc.json) is not published yet. Add the 3 GitHub Secrets and run the Actions workflow once.',
+              ),
+            );
+          } else {
+            setLibrusSyncError(
+              rawMsg ||
+                tr(lang, 'Nie udało się odszyfrować pliku Librus.', 'Could not decrypt Librus feed.'),
+            );
+          }
+        }
+      } finally {
+        setLibrusSyncing(false);
+      }
+    },
+    [librusSyncSettings.feedUrl, applyLibrusSyncPayload, lang],
+  );
+
+  const handleSyncLiveServer = useCallback(
+    async (opts: { useServerCredentials?: boolean; login?: string; password?: string }) => {
+      setLibrusSyncing(true);
+      setLibrusSyncError(null);
+      try {
+        const payload = await triggerLiveServerLibrusSync({
+          useServerCredentials: opts.useServerCredentials,
+          ownerToken: ownerPin.token,
+          login: opts.login,
+          password: opts.password,
+          todayYmd,
+        });
+        await applyLibrusSyncPayload(payload, { silent: false });
+      } catch (err) {
+        setLibrusSyncError(
+          err instanceof Error
+            ? err.message
+            : tr(lang, 'Nie udało się połączyć z Librus Synergia.', 'Could not sync with Librus Synergia.'),
+        );
+      } finally {
+        setLibrusSyncing(false);
+      }
+    },
+    [ownerPin.token, todayYmd, applyLibrusSyncPayload, lang],
+  );
+
+  const handleImportBookmarkletRaw = useCallback(
+    async (raw: string) => {
+      setLibrusSyncing(true);
+      setLibrusSyncError(null);
+      try {
+        const payload = parseBookmarkletInput(raw);
+        await applyLibrusSyncPayload(payload, { silent: false });
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : tr(lang, 'Niepoprawny format danych z zakładki.', 'Invalid bookmarklet payload.');
+        setLibrusSyncError(message);
+        throw new Error(message);
+      } finally {
+        setLibrusSyncing(false);
+      }
+    },
+    [applyLibrusSyncPayload, lang],
+  );
+
+  // Detect 1-Tap SSO Bookmarklet `#librus-sync=<base64url>` payload on page load or hash change
+  useEffect(() => {
+    const consumeHashPayload = () => {
+      try {
+        const hash = window.location.hash || '';
+        if (!hash.startsWith('#librus-sync=')) return;
+        const encoded = hash.slice('#librus-sync='.length);
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+        if (!encoded) return;
+        void handleImportBookmarkletRaw(encoded).catch(() => {});
+      } catch {
+        // ignore invalid hash
+      }
+    };
+    consumeHashPayload();
+    window.addEventListener('hashchange', consumeHashPayload);
+    return () => window.removeEventListener('hashchange', consumeHashPayload);
+  }, [handleImportBookmarkletRaw]);
+
+  // Silent background auto-pull on app open (and when returning after 15+ minutes)
+  useEffect(() => {
+    if (!librusSyncSettings.enabled || !librusSyncSettings.autoSyncOnOpen) return;
+    if (librusSyncSettings.mode !== 'github-feed') return;
+    if (!getSavedSyncPassphrase()) return;
+
+    const triggerSilentCheck = () => {
+      const now = Date.now();
+      if (now - lastAutoSyncCheckRef.current < 15 * 60 * 1000) return;
+      lastAutoSyncCheckRef.current = now;
+      void handleSyncEncryptedFeed(undefined, true);
+    };
+
+    triggerSilentCheck();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') triggerSilentCheck();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [
+    librusSyncSettings.enabled,
+    librusSyncSettings.autoSyncOnOpen,
+    librusSyncSettings.mode,
+    handleSyncEncryptedFeed,
+  ]);
 
   const applySharedClassPayload = useCallback(
     (
@@ -1077,6 +1460,8 @@ export default function App() {
         setSettings({
           ...DEFAULT_SETTINGS,
           ...payload.settings,
+          theme: payload.settings.theme === 'light' ? 'light' : 'dark',
+          feedViewMode: payload.settings.feedViewMode === 'focus' ? 'focus' : 'plan',
           packingSteps:
             Array.isArray(payload.settings.packingSteps) && payload.settings.packingSteps.length > 0
               ? payload.settings.packingSteps
@@ -1306,7 +1691,7 @@ export default function App() {
       };
       applySharedClassPayload(res.payload, link);
       setPendingClassInvite(null);
-      setActivePage(1);
+      setActivePage(0);
       showToast(
         tr(lang, `Witaj w klasie ${res.payload.className}!`, `Joined Class ${res.payload.className}!`),
         tr(
@@ -1789,21 +2174,6 @@ export default function App() {
     );
   };
 
-  const handleOpenTestStudyInFeed = (test?: SchoolTest) => {
-    if (!test) {
-      setFeedDate(todayYmd);
-      setActivePage(1);
-      return;
-    }
-    const leadDays = getTestLeadDays(test, settings.majorTestLeadDays, settings.quizLeadDays);
-    const daysUntil = daysBetweenYmd(todayYmd, test.date);
-    const targetStudyDate =
-      daysUntil >= 1 && daysUntil <= leadDays
-        ? todayYmd
-        : addDaysYmd(test.date, -leadDays);
-    setFeedDate(targetStudyDate);
-    setActivePage(1);
-  };
 
   const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) return;
@@ -1838,29 +2208,32 @@ export default function App() {
   const navItems: Array<{
     index: PageIndex;
     label: string;
-    icon: typeof Home;
+    icon: typeof CalendarCheck2;
     count?: number;
   }> = [
-    { index: 0, label: tr(lang, 'Start', 'Home'), icon: Home },
-    { index: 1, label: tr(lang, 'Kanał', 'Feed'), icon: PlaySquare, count: pendingTodayCount },
-    { index: 2, label: tr(lang, 'Kalendarz', 'Calendar'), icon: CalendarDays },
+    { index: 0, label: tr(lang, 'Dziś', 'Today'), icon: CalendarCheck2, count: pendingTodayCount },
+    { index: 1, label: tr(lang, 'Plan', 'Schedule'), icon: CalendarDays },
+    { index: 2, label: tr(lang, 'Plecak', 'Bag'), icon: Backpack },
     { index: 3, label: tr(lang, 'Ustawienia', 'Settings'), icon: Settings },
   ];
 
+  const handleToggleTheme = () => {
+    handleUpdateSettings({ theme: theme === 'dark' ? 'light' : 'dark' });
+  };
+
   return (
-    <div className="h-dvh w-full overflow-hidden flex flex-col bg-black text-blue-200">
-      {/* Compact 3-Zone Top Bar (52px) */}
-      <header className="h-[52px] shrink-0 bg-black border-b border-blue-950 px-4 sm:px-6 flex items-center justify-between gap-6 z-30">
+    <div className="h-dvh w-full overflow-hidden flex flex-col bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-50">
+      {/* Desktop 3-Zone Top Header (56px) */}
+      <header className="hidden lg:flex h-14 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-6 items-center justify-between gap-6 z-30">
         <button
           type="button"
           onClick={() => setActivePage(0)}
-          className="text-sm font-bold tracking-tight text-blue-300 hover:text-blue-200 whitespace-nowrap shrink-0 transition-colors"
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
         >
           DayBell
         </button>
 
-        {/* Desktop 4-Page Tabs */}
-        <nav aria-label={tr(lang, 'Główne strony', 'Main pages')} className="hidden lg:flex items-center gap-6">
+        <nav aria-label={tr(lang, 'Główne strony', 'Main pages')} className="flex items-center gap-6">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activePage === item.index;
@@ -1868,20 +2241,17 @@ export default function App() {
               <button
                 key={item.index}
                 type="button"
-                onClick={() => {
-                  if (item.index === 3) setSettingsInitialTab(undefined);
-                  setActivePage(item.index);
-                }}
-                className={`inline-flex items-center gap-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                onClick={() => setActivePage(item.index)}
+                className={`inline-flex items-center gap-2 py-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                   active
-                    ? 'text-blue-300 border-blue-500'
-                    : 'text-blue-500 border-transparent hover:text-blue-300'
+                    ? 'text-blue-600 dark:text-blue-400 border-blue-600 dark:border-blue-400'
+                    : 'text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-4 w-4" />
                 <span>{item.label}</span>
                 {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="font-mono text-[11px] tabular-nums text-blue-400">
+                  <span className="font-mono text-xs tabular-nums text-slate-400 dark:text-zinc-500">
                     {item.count}
                   </span>
                 )}
@@ -1890,82 +2260,95 @@ export default function App() {
           })}
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            aria-label={
+              theme === 'dark'
+                ? tr(lang, 'Przełącz na jasny motyw', 'Switch to light theme')
+                : tr(lang, 'Przełącz na ciemny motyw', 'Switch to dark theme')
+            }
+            className="h-10 w-10 inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
           <button
             type="button"
             onClick={() => setAlertsOpen(true)}
             aria-label={tr(lang, 'Otwórz centrum alertów', 'Open alert center')}
-            className="inline-flex items-center gap-2 px-3.5 min-h-[36px] text-xs font-semibold text-blue-200 bg-[#070B14] border border-blue-900 hover:border-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="relative h-10 px-3 inline-flex items-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
-            <Bell className="h-3.5 w-3.5 text-blue-400" />
-            <span>{tr(lang, 'Alerty', 'Alerts')}</span>
+            <Bell className="h-4 w-4" />
             {unreadAlertsCount > 0 && (
-              <span className="font-mono tabular-nums text-blue-400">{unreadAlertsCount}</span>
+              <span className="font-mono text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                {unreadAlertsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuickActionSheetOpen(true)}
+            className="inline-flex items-center gap-1.5 h-10 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{tr(lang, 'Dodaj', 'Add')}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Slim Top Header (48px) */}
+      <header className="flex lg:hidden h-12 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-4 items-center justify-between gap-3 z-30">
+        <button
+          type="button"
+          onClick={() => setActivePage(0)}
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
+        >
+          DayBell
+        </button>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            aria-label={
+              theme === 'dark'
+                ? tr(lang, 'Przełącz na jasny motyw', 'Switch to light theme')
+                : tr(lang, 'Przełącz na ciemny motyw', 'Switch to dark theme')
+            }
+            className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAlertsOpen(true)}
+            aria-label={tr(lang, 'Otwórz centrum alertów', 'Open alert center')}
+            className="h-11 min-w-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+          >
+            <Bell className="h-4 w-4" />
+            {unreadAlertsCount > 0 && (
+              <span className="font-mono text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                {unreadAlertsCount}
+              </span>
             )}
           </button>
         </div>
       </header>
 
-      {/* Slim Example-Schedule Banner on Feed & Calendar so it can be cleared in 1 tap */}
-      {isExampleWorkspace && (activePage === 1 || activePage === 2) && (
-        <div className="shrink-0 bg-[#070B14] border-b border-blue-950 px-4 sm:px-6 py-1.5 flex items-center justify-between gap-2 z-20">
-          <span className="text-xs text-blue-300 truncate">
-            {tr(lang, 'Przykładowy plan jest aktywny', 'Viewing example schedule')}
-          </span>
-          <button
-            type="button"
-            onClick={handleClearExampleSchedule}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-rose-300 bg-rose-950/30 hover:bg-rose-950/60 border border-rose-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {tr(lang, 'Wyczyść przykład', 'Clear Example')}
-          </button>
-        </div>
-      )}
-
-      {/* Active Page Viewport (renders only the active page — zero cross-page overlap) */}
+      {/* Active Page Viewport */}
       <main
-        className="flex-1 min-h-0 w-full overflow-hidden relative bg-black"
+        className="flex-1 min-h-0 w-full overflow-hidden relative bg-slate-50 dark:bg-zinc-950"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
         <div key={activePage} className="h-full w-full overflow-hidden page-enter">
           {activePage === 0 && (
-            <HomeImportPage
-              workspace={workspace}
-              todayYmd={todayYmd}
-              weekStartYmd={workspace?.weekStart ?? defaultWeekStart}
-              nextCard={nextUnfinishedCard}
-              pendingTodayCount={pendingTodayCount}
-              classifiedTests={classifiedTests}
-              digest={digest}
-              analyzingMessages={analyzing}
-              settings={settings}
-              ownerPin={ownerPin}
-              onUnlockOwnerPin={handleUnlockOwnerPin}
-              onSetupOwnerPin={handleSetupOwnerPin}
-              onLockOwnerPin={handleLockOwnerPin}
-              onConfirmImport={handleConfirmImport}
-              onLoadExampleWeek={handleLoadExampleWeek}
-              onClearExampleSchedule={handleClearExampleSchedule}
-              onGoToFeed={() => setActivePage(1)}
-              onOpenMessagesSheet={() => setMessagesSheetOpen(true)}
-              onOpenTestStudyInFeed={handleOpenTestStudyInFeed}
-              onOpenQuickAddSheet={openQuickAdd}
-              onOpenPackingEditor={openPackingEditor}
-              onOpenSyncPanel={openSyncPanel}
-              classLink={classLink}
-              googleConnected={Boolean(googleAccessToken)}
-              onSummarizeMessages={() => {
-                if (workspace) void runAnalysisForWorkspace(workspace);
-              }}
-              onToggleLanguage={(language) => handleUpdateSettings({ language })}
-            />
-          )}
-
-          {activePage === 1 && (
             <MomentShortsPage
-              isActivePage={activePage === 1}
+              isActivePage={activePage === 0}
               todayYmd={todayYmd}
               selectedDate={feedDate}
               onSelectDate={setFeedDate}
@@ -1997,18 +2380,25 @@ export default function App() {
               onOpenExamNotes={(test) => setActiveNotesTestId(test.id)}
               onGenerateInlineStudyPlan={(test) => void handleGenerateInlineStudyPlan(test)}
               onPreviewTaskAlert={handlePreviewTaskAlert}
-              onOpenQuickAddSheet={() => openQuickAdd()}
-              onOpenPackingEditor={openPackingEditor}
-              onOpenRoutineEditor={openRoutineEditor}
+              onOpenQuickAddSheet={() => setQuickActionSheetOpen(true)}
+              onOpenImportModal={() => setImportModalOpen(true)}
+              onGoToBag={() => setActivePage(2)}
               onLoadExampleWeek={handleLoadExampleWeek}
+              onClearExampleSchedule={handleClearExampleSchedule}
+              isExampleWorkspace={isExampleWorkspace}
               hasWorkspace={Boolean(workspace)}
               ownerAiUnlocked={Boolean(ownerPin.token)}
+              recentSyncDiff={recentSyncDiff}
+              onDismissSyncDiff={() => setRecentSyncDiff(null)}
+              onOpenLibrusSyncSettings={openLibrusAutoSyncSettings}
             />
           )}
 
-          {activePage === 2 && (
+          {activePage === 1 && (
             <CalendarPage
+              key={scheduleNavSeq}
               todayYmd={todayYmd}
+              weekStartYmd={workspace?.weekStart ?? defaultWeekStart}
               timetable={workspace?.timetable ?? []}
               tests={mergedTests}
               homework={workspace?.homework ?? []}
@@ -2017,15 +2407,20 @@ export default function App() {
               exemptions={workspace?.exemptions ?? []}
               derivedTasks={derivedTasks}
               settings={settings}
+              initialSubView={scheduleSubView}
+              initialOpenLessonComposer={scheduleOpenLessonComposer}
+              onChangeSubView={setScheduleSubView}
               onUpdateSettings={handleUpdateSettings}
+              onUpdateTimetable={(lessons: LessonSlot[]) =>
+                updateWorkspace((prev) => ({ ...prev, timetable: lessons }))
+              }
               onOpenDayInShorts={(date) => {
                 setFeedDate(date);
-                setActivePage(1);
+                setActivePage(0);
               }}
-              onOpenQuickAddSheet={() => openQuickAdd()}
-              onOpenRoutineEditor={openRoutineEditor}
-              onOpenTestStudyInFeed={handleOpenTestStudyInFeed}
+              onOpenQuickAddSheet={() => setQuickActionSheetOpen(true)}
               onOpenExamNotes={(test) => setActiveNotesTestId(test.id)}
+              onToggleHomework={handleToggleHomework}
               onDeleteTest={handleDeleteTest}
               onDeleteHomework={handleDeleteHomework}
               onDeleteOneOff={(taskId) =>
@@ -2043,8 +2438,29 @@ export default function App() {
             />
           )}
 
+          {activePage === 2 && (
+            <BagPage
+              todayYmd={todayYmd}
+              timetable={workspace?.timetable ?? []}
+              tests={mergedTests}
+              homework={workspace?.homework ?? []}
+              exemptions={workspace?.exemptions ?? []}
+              smartRules={workspace?.smartRules ?? []}
+              subjectKits={subjectKits}
+              extractedPackingItems={digest?.extractedPackingItems ?? []}
+              customPackingItems={customItems}
+              checkedPackIds={checkedIds}
+              settings={settings}
+              onTogglePackItem={handleToggleChecked}
+              onUpdateKits={setSubjectKits}
+              onUpdateDailyEssentials={(items) => handleUpdateSettings({ dailyEssentials: items })}
+              onOpenQuickAdd={() => setQuickActionSheetOpen(true)}
+            />
+          )}
+
           {activePage === 3 && (
             <SettingsPage
+              key={settingsNavSeq}
               settings={settings}
               onUpdateSettings={handleUpdateSettings}
               browserPermission={browserPermission}
@@ -2104,13 +2520,13 @@ export default function App() {
                   commutePlaces: prev.commutePlaces.filter((p) => p.id !== placeId),
                 }))
               }
-              subjectKits={subjectKits}
-              onUpdateKits={setSubjectKits}
               timetable={workspace?.timetable ?? []}
-              weekStartYmd={workspace?.weekStart ?? defaultWeekStart}
-              onUpdateTimetable={(lessons: LessonSlot[]) =>
-                updateWorkspace((prev) => ({ ...prev, timetable: lessons }))
-              }
+              todayYmd={todayYmd}
+              unreadMessagesCount={unreadMessagesCount}
+              unreadAlertsCount={unreadAlertsCount}
+              onOpenImportModal={() => setImportModalOpen(true)}
+              onOpenMessagesSheet={() => setMessagesSheetOpen(true)}
+              onOpenAlertsDrawer={() => setAlertsOpen(true)}
               isExampleWorkspace={isExampleWorkspace}
               onLoadExampleWeek={handleLoadExampleWeek}
               onClearExampleSchedule={handleClearExampleSchedule}
@@ -2142,16 +2558,35 @@ export default function App() {
               onPullSharedClass={handlePullSharedClass}
               onPushSharedClass={handlePushSharedClass}
               onLeaveSharedClass={handleLeaveSharedClass}
-              initialTab={settingsInitialTab}
+              librusSyncSettings={librusSyncSettings}
+              onUpdateLibrusSyncSettings={handleUpdateLibrusSyncSettings}
+              librusServerStatus={librusServerStatus}
+              librusSyncing={librusSyncing}
+              librusLastDiff={librusLastDiff}
+              librusSyncError={librusSyncError}
+              onSyncEncryptedFeed={handleSyncEncryptedFeed}
+              onSyncLiveServer={handleSyncLiveServer}
+              onImportBookmarkletRaw={handleImportBookmarkletRaw}
+              initialOpenLibrusSync={settingsOpenLibrusSync}
             />
           )}
         </div>
       </main>
 
-      {/* Mobile Bottom 4-Tab Bar (56px) */}
+      {/* Mobile Floating Thumb-Zone + Action Button */}
+      <button
+        type="button"
+        onClick={() => setQuickActionSheetOpen(true)}
+        aria-label={tr(lang, 'Dodaj nowy element', 'Quick add')}
+        className="lg:hidden fixed right-4 bottom-20 z-30 h-14 w-14 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center transition-all"
+      >
+        <Plus className="h-6 w-6" />
+      </button>
+
+      {/* Mobile Bottom 4-Tab Bar (64px + safe area) */}
       <nav
         aria-label={tr(lang, 'Mobilna nawigacja', 'Mobile page switcher')}
-        className="lg:hidden h-14 shrink-0 bg-black border-t border-blue-950 grid grid-cols-4 z-30"
+        className="lg:hidden min-h-[64px] pb-safe shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 grid grid-cols-4 z-30"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -2160,15 +2595,21 @@ export default function App() {
             <button
               key={item.index}
               type="button"
-              onClick={() => {
-                if (item.index === 3) setSettingsInitialTab(undefined);
-                setActivePage(item.index);
-              }}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                active ? 'text-blue-300' : 'text-blue-600 hover:text-blue-400'
+              onClick={() => setActivePage(item.index)}
+              className={`min-h-[56px] flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
+                active
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : 'text-slate-500 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-200'
               }`}
             >
-              <Icon className="h-4 w-4" />
+              <div className="relative">
+                <Icon className="h-5 w-5" />
+                {typeof item.count === 'number' && item.count > 0 && item.index === 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white font-mono text-[10px] leading-4 text-center tabular-nums">
+                    {item.count}
+                  </span>
+                )}
+              </div>
               <span>{item.label}</span>
             </button>
           );
@@ -2177,42 +2618,75 @@ export default function App() {
 
       {/* Live in-app notification toast */}
       {toastAlert && (
-        <div className="fixed bottom-16 lg:bottom-5 right-4 z-50 max-w-sm bg-[#070B14] border border-blue-800 rounded-xl p-4 shadow-xl flex items-start gap-3">
-          <Bell className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+        <div className="fixed bottom-24 lg:bottom-6 right-4 z-50 max-w-sm bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 shadow-xl flex items-start gap-3">
+          <Bell className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold text-blue-200">{toastAlert.title}</div>
-            <p className="text-xs text-blue-400 mt-0.5 leading-relaxed">{toastAlert.body}</p>
+            <div className="text-xs font-semibold text-slate-900 dark:text-zinc-50">
+              {toastAlert.title}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5 leading-relaxed">
+              {toastAlert.body}
+            </p>
           </div>
           <button
             type="button"
             onClick={() => setToastAlert(null)}
             aria-label={tr(lang, 'Zamknij powiadomienie', 'Close notification')}
-            className="p-0.5 text-blue-500 hover:text-blue-200"
+            className="p-1 text-slate-400 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-100"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
+      {/* Slide-Up Quick Action Sheet (+ Button) */}
+      <QuickActionSheet
+        open={quickActionSheetOpen}
+        onClose={() => setQuickActionSheetOpen(false)}
+        lang={lang}
+        onPickWizard={(kind) => openQuickAdd(kind)}
+        onAddLesson={openLessonComposerInSchedule}
+        onAddRoutineBlock={openRoutineInSchedule}
+        onOpenImport={() => setImportModalOpen(true)}
+      />
+
+      {/* Dedicated Import Modal (Librus JSON, Local Text, Owner AI Screenshot) */}
+      <ImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        lang={lang}
+        todayYmd={todayYmd}
+        weekStartYmd={workspace?.weekStart ?? defaultWeekStart}
+        ownerPin={ownerPin}
+        onUnlockOwnerPin={handleUnlockOwnerPin}
+        onSetupOwnerPin={handleSetupOwnerPin}
+        onLockOwnerPin={handleLockOwnerPin}
+        onConfirmImport={(batch) => {
+          handleConfirmImport(batch);
+          setImportModalOpen(false);
+        }}
+        onOpenAutoSync={openLibrusAutoSyncSettings}
+      />
+
       {/* Dedicated Full-Space Overlay: Step-by-Step Smart Add */}
       {quickAddSheetOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-6 bg-black sm:bg-black/85 sm:backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 bg-slate-950/60 dark:bg-black/80 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label={tr(lang, 'Dodaj krok po kroku', 'Step-by-Step Add')}
         >
-          <div className="w-full h-dvh sm:h-[min(88dvh,760px)] sm:max-w-2xl bg-[#070B14] sm:border sm:border-blue-800 sm:rounded-2xl overflow-hidden flex flex-col">
-            <div className="px-4 sm:px-6 py-4 border-b border-blue-950 flex items-center justify-between gap-3 shrink-0 bg-black">
+          <div className="w-full h-dvh sm:h-[min(88dvh,760px)] sm:max-w-2xl bg-white dark:bg-zinc-900 sm:border sm:border-slate-200 dark:sm:border-zinc-800 sm:rounded-2xl overflow-hidden flex flex-col shadow-2xl">
+            <div className="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-zinc-900">
               <div className="min-w-0">
-                <h2 className="text-base sm:text-lg font-bold text-blue-200 truncate">
-                  {tr(lang, 'Dodaj krok po kroku', 'Step-by-Step Smart Add')}
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-zinc-50 truncate">
+                  {tr(lang, 'Dodaj krok po kroku', 'Step-by-Step Add')}
                 </h2>
-                <p className="text-xs text-blue-400 truncate mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
                   {tr(
                     lang,
-                    '100% lokalnie bez AI — automatyczne dopasowanie do planu',
-                    '100% local, zero AI — fits automatically into your timetable',
+                    '100% lokalnie — automatyczne dopasowanie do planu',
+                    '100% local — fits automatically into your timetable',
                   )}
                 </p>
               </div>
@@ -2220,7 +2694,7 @@ export default function App() {
                 type="button"
                 onClick={closeQuickAdd}
                 aria-label={tr(lang, 'Zamknij okno dodawania', 'Close quick add')}
-                className="p-2.5 text-blue-300 hover:text-blue-100 bg-[#070B14] border border-blue-900 hover:border-blue-500 rounded-xl shrink-0"
+                className="h-11 w-11 inline-flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl shrink-0"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -2245,18 +2719,18 @@ export default function App() {
       {/* Sheet: Messages & AI Briefs */}
       {messagesSheetOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 dark:bg-black/80 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label={tr(lang, 'Wiadomości i skróty', 'Messages and AI Briefs')}
         >
-          <div className="w-full max-w-5xl h-full bg-black border-l border-blue-900 flex flex-col overflow-hidden">
-            <div className="px-6 py-4 bg-[#070B14] border-b border-blue-950 flex items-center justify-between gap-4 shrink-0">
+          <div className="w-full max-w-5xl h-full bg-slate-50 dark:bg-zinc-950 border-l border-slate-200 dark:border-zinc-800 flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 sm:px-6 py-4 bg-white dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-4 shrink-0">
               <div className="min-w-0">
-                <h2 className="text-base font-bold text-blue-200 truncate">
+                <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 truncate">
                   {tr(lang, 'Wiadomości i skróty ogłoszeń', 'Messages & Announcement Briefs')}
                 </h2>
-                <p className="text-xs text-blue-400 truncate">
+                <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
                   {tr(
                     lang,
                     'Wiadomości ze szkoły oraz opcjonalne skróty AI z wykrywaniem rzeczy do spakowania',
@@ -2268,12 +2742,12 @@ export default function App() {
                 type="button"
                 onClick={() => setMessagesSheetOpen(false)}
                 aria-label={tr(lang, 'Zamknij wiadomości', 'Close messages')}
-                className="p-2 text-blue-400 hover:text-blue-200 shrink-0"
+                className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800 shrink-0"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6">
               <MessagesView
                 messages={workspace?.messages ?? []}
                 digest={digest}
@@ -2328,17 +2802,17 @@ export default function App() {
       {/* 1-Click Shared Class Invite Onboarding Modal */}
       {pendingClassInvite && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-black/80 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label={tr(lang, 'Zaproszenie do klasy', 'Class Invitation')}
         >
-          <div className="w-full max-w-md bg-[#070B14] border border-blue-700 rounded-2xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
-                <Users className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+                <Users className="h-5 w-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold text-blue-200">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
                     {pendingClassInvite.className
                       ? tr(
                           lang,
@@ -2347,7 +2821,7 @@ export default function App() {
                         )
                       : tr(lang, 'Zaproszenie do wspólnej klasy', 'Invited to Shared Class')}
                   </h2>
-                  <p className="text-xs text-blue-400 mt-1 leading-relaxed">
+                  <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1 leading-relaxed">
                     {tr(
                       lang,
                       'Dołącz, aby od razu wczytać wspólny plan lekcji, prace domowe i sprawdziany. Twoje osobiste reguły, zestawy Co pakować i odhaczenia są w 100% prywatne.',
@@ -2361,14 +2835,14 @@ export default function App() {
                 disabled={joiningInvite}
                 onClick={() => setPendingClassInvite(null)}
                 aria-label={tr(lang, 'Zamknij zaproszenie', 'Close invitation')}
-                className="p-1 text-blue-400 hover:text-blue-200 shrink-0"
+                className="p-1.5 text-slate-400 dark:text-zinc-500 hover:text-slate-900 dark:hover:text-zinc-100 shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {inviteError && (
-              <p className="text-xs text-rose-300 bg-rose-950/40 border border-rose-800/70 rounded-xl px-3.5 py-2.5">
+              <p className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-xl px-3.5 py-2.5">
                 {inviteError}
               </p>
             )}
@@ -2378,7 +2852,7 @@ export default function App() {
                 type="button"
                 disabled={joiningInvite}
                 onClick={() => setPendingClassInvite(null)}
-                className="px-4 py-2.5 text-xs font-semibold text-blue-400 hover:text-blue-200"
+                className="min-h-[44px] px-4 py-2.5 text-xs font-semibold text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100"
               >
                 {tr(lang, 'Później', 'Not Now')}
               </button>
@@ -2387,7 +2861,7 @@ export default function App() {
                   type="button"
                   disabled={joiningInvite}
                   onClick={() => void handleAcceptClassInvite()}
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2.5 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-50 rounded-xl whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-xl whitespace-nowrap"
                 >
                   {joiningInvite && <Loader2 className="h-4 w-4 animate-spin" />}
                   {tr(lang, 'Dołącz i pobierz plan', 'Join & Load Class Plan')}
@@ -2397,7 +2871,7 @@ export default function App() {
                   type="button"
                   disabled={joiningInvite}
                   onClick={() => void handleAcceptClassInvite()}
-                  className="inline-flex items-center justify-center gap-2.5 min-h-[42px] px-5 py-2.5 text-xs font-semibold text-[#1F1F1F] bg-white hover:bg-slate-100 disabled:opacity-60 border border-[#747775] rounded-xl shadow-xs whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2.5 min-h-[44px] px-5 py-2.5 text-xs font-semibold text-[#1F1F1F] bg-white hover:bg-slate-100 disabled:opacity-60 border border-[#747775] rounded-xl shadow-xs whitespace-nowrap"
                 >
                   {joiningInvite ? (
                     <Loader2 className="h-4 w-4 animate-spin text-[#4285F4]" />

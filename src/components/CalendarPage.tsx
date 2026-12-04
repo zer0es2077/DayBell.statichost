@@ -1,53 +1,50 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   FileText,
-  Lock,
   Pencil,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
   AppLanguage,
   CommutePlace,
+  DayOfWeek,
   DerivedSmartTask,
   HomeworkItem,
   LessonSlot,
   OneOffTask,
-  RuleDayOfWeek,
   ScheduleExemption,
   SchoolTest,
   UserSettings,
 } from '../types';
-import { getLocale, tr } from '../utils/i18n';
+import { tr } from '../utils/i18n';
 import {
   addDaysYmd,
   formatShortDate,
   formatWeekdayLong,
-  formatWeekdayShort,
   getMondayYmd,
   parseYmd,
+  formatYmd,
 } from '../utils/packingEngine';
-import {
-  formatDurationMinutes,
-  getStudySessionsForDate,
-  resolvePersonalBlocksForDate,
-} from '../utils/shortsBuilder';
-import {
-  getCommutePlacesForDate,
-  getDaySchedule,
-  getMonthGridDates,
-  getWeekDatesFromMonday,
-} from '../utils/smartEngine';
-import { PersonalBlocksManager, type RoutineScope } from './PersonalBlocksManager';
+import { useSavedScroll } from '../hooks/useSavedScroll';
+import { getDaySchedule } from '../utils/smartEngine';
+import { PersonalBlocksManager } from './PersonalBlocksManager';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
+
+export type ScheduleSubView = 'week' | 'month' | 'upcoming';
 
 interface CalendarPageProps {
   todayYmd: string;
+  weekStartYmd: string;
   timetable: LessonSlot[];
   tests: SchoolTest[];
   homework: HomeworkItem[];
@@ -56,372 +53,901 @@ interface CalendarPageProps {
   exemptions: ScheduleExemption[];
   derivedTasks: DerivedSmartTask[];
   settings: UserSettings;
+  initialSubView?: ScheduleSubView;
+  initialOpenLessonComposer?: boolean;
+  onChangeSubView?: (view: ScheduleSubView) => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onUpdateTimetable: (lessons: LessonSlot[]) => void;
   onOpenDayInShorts: (date: string) => void;
   onOpenQuickAddSheet: () => void;
-  onOpenRoutineEditor: () => void;
-  onOpenTestStudyInFeed: (test: SchoolTest) => void;
   onOpenExamNotes: (test: SchoolTest) => void;
-  onDeleteTest: (id: string) => void;
-  onDeleteHomework: (id: string) => void;
-  onDeleteOneOff: (id: string) => void;
-  onDeleteExemption: (id: string) => void;
+  onToggleHomework: (homeworkId: string) => void;
+  onDeleteTest: (testId: string) => void;
+  onDeleteHomework: (homeworkId: string) => void;
+  onDeleteOneOff: (taskId: string) => void;
+  onDeleteExemption: (exId: string) => void;
+}
+
+const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
+
+const DEFAULT_BELL_SLOTS: Array<{ start: string; end: string }> = [
+  { start: '08:00', end: '08:45' },
+  { start: '08:55', end: '09:40' },
+  { start: '09:50', end: '10:35' },
+  { start: '10:50', end: '11:35' },
+  { start: '11:50', end: '12:35' },
+  { start: '12:45', end: '13:30' },
+  { start: '13:45', end: '14:30' },
+  { start: '14:40', end: '15:25' },
+  { start: '15:35', end: '16:20' },
+];
+
+function weekdayShortLabel(day: DayOfWeek, lang: AppLanguage): string {
+  const pl: Record<DayOfWeek, string> = { 1: 'Pon', 2: 'Wt', 3: 'Śr', 4: 'Czw', 5: 'Pt' };
+  const en: Record<DayOfWeek, string> = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri' };
+  return lang === 'pl' ? pl[day] : en[day];
+}
+
+function getMonthDaysGrid(year: number, monthIndex: number): Array<{ date: string; inMonth: boolean }> {
+  const firstOfMonth = new Date(year, monthIndex, 1);
+  const startOffset = (firstOfMonth.getDay() + 6) % 7; // Mon=0 ... Sun=6
+  const gridStart = new Date(year, monthIndex, 1 - startOffset);
+  const cells: Array<{ date: string; inMonth: boolean }> = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+    cells.push({
+      date: formatYmd(d),
+      inMonth: d.getMonth() === monthIndex,
+    });
+  }
+  return cells;
 }
 
 export function CalendarPage({
   todayYmd,
+  weekStartYmd,
   timetable,
   tests,
   homework,
-  commutePlaces,
   oneOffTasks,
   exemptions,
-  derivedTasks,
   settings,
+  initialSubView,
+  initialOpenLessonComposer,
+  onChangeSubView,
   onUpdateSettings,
+  onUpdateTimetable,
   onOpenDayInShorts,
   onOpenQuickAddSheet,
-  onOpenRoutineEditor,
-  onOpenTestStudyInFeed,
   onOpenExamNotes,
+  onToggleHomework,
   onDeleteTest,
   onDeleteHomework,
   onDeleteOneOff,
   onDeleteExemption,
 }: CalendarPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
-  const [viewMode, setViewMode] = useState<'week' | 'month' | 'list'>('week');
-  const [selectedDate, setSelectedDate] = useState<string>(todayYmd);
-  const [cursorMonday, setCursorMonday] = useState<string>(() => getMondayYmd(todayYmd));
-  const [cursorMonth, setCursorMonth] = useState<{ year: number; month: number }>(() => {
-    const dt = parseYmd(todayYmd);
-    return { year: dt.getFullYear(), month: dt.getMonth() };
-  });
-  const [routineWindowState, setRoutineWindowState] = useState<
-    { open: false } | { open: true; initialScope: RoutineScope; initialEditBlockId: string | null }
-  >({ open: false });
-
-  const allPersonalBlocks = settings.personalTimeBlocks ?? [];
-
-  const selectedIsoDow: RuleDayOfWeek = useMemo(() => {
-    const jsDow = parseYmd(selectedDate).getDay();
-    return (jsDow === 0 ? 7 : jsDow) as RuleDayOfWeek;
-  }, [selectedDate]);
-
-  const openRoutineWindow = (
-    initialScope: RoutineScope = selectedIsoDow,
-    initialEditBlockId: string | null = null,
-  ) => {
-    setRoutineWindowState({ open: true, initialScope, initialEditBlockId });
+  const [subView, setSubViewState] = useState<ScheduleSubView>(initialSubView ?? 'week');
+  const setSubView = (next: ScheduleSubView) => {
+    setSubViewState(next);
+    onChangeSubView?.(next);
   };
 
-  const weekDates = useMemo(() => getWeekDatesFromMonday(cursorMonday), [cursorMonday]);
-  const monthDates = useMemo(
-    () => getMonthGridDates(cursorMonth.year, cursorMonth.month),
-    [cursorMonth],
+  const scroll = useSavedScroll(`schedule-${subView}`);
+
+  // Week Timetable Editor State
+  const initialDow = (() => {
+    try {
+      const saved = Number(window.localStorage.getItem('daybell_schedule_weekday_v1'));
+      if (saved >= 1 && saved <= 5) return saved as DayOfWeek;
+    } catch {
+      // ignore
+    }
+    const js = parseYmd(todayYmd).getDay();
+    return js >= 1 && js <= 5 ? (js as DayOfWeek) : 1;
+  })();
+  const [selectedWeekday, setSelectedWeekdayState] = useState<DayOfWeek>(initialDow);
+  const setSelectedWeekday = (dow: DayOfWeek) => {
+    setSelectedWeekdayState(dow);
+    try {
+      window.localStorage.setItem('daybell_schedule_weekday_v1', String(dow));
+    } catch {
+      // ignore
+    }
+  };
+  const [showRoutineSection, setShowRoutineSection] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
+  const [upcomingQuery, setUpcomingQuery] = useState('');
+  const [lessonFormOpen, setLessonFormOpen] = useState(Boolean(initialOpenLessonComposer));
+  const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
+  const [lessonSubject, setLessonSubject] = useState('');
+  const [lessonRoom, setLessonRoom] = useState('');
+  const [lessonStart, setLessonStart] = useState('08:00');
+  const [lessonEnd, setLessonEnd] = useState('08:45');
+
+  // Month Calendar State
+  const todayDateObj = useMemo(() => parseYmd(todayYmd), [todayYmd]);
+  const [viewYear, setViewYear] = useState(todayDateObj.getFullYear());
+  const [viewMonth, setViewMonth] = useState(todayDateObj.getMonth());
+  const [selectedDate, setSelectedDate] = useState(todayYmd);
+
+  const dayLessons = useMemo(
+    () =>
+      timetable
+        .filter((l) => l.dayOfWeek === selectedWeekday)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.lessonNumber - b.lessonNumber),
+    [timetable, selectedWeekday],
   );
 
-  const selectedSchedule = useMemo(
+  const openNewLessonForm = () => {
+    const nextIdx = dayLessons.length;
+    const preset = DEFAULT_BELL_SLOTS[Math.min(nextIdx, DEFAULT_BELL_SLOTS.length - 1)];
+    setEditingLessonId(null);
+    setLessonSubject('');
+    setLessonRoom('');
+    setLessonStart(preset.start);
+    setLessonEnd(preset.end);
+    setLessonFormOpen(true);
+  };
+
+  const openEditLessonForm = (lesson: LessonSlot) => {
+    setEditingLessonId(lesson.id);
+    setLessonSubject(lesson.subject);
+    setLessonRoom(lesson.room || '');
+    setLessonStart(lesson.startTime);
+    setLessonEnd(lesson.endTime);
+    setLessonFormOpen(true);
+  };
+
+  const handleSaveLesson = (e: FormEvent) => {
+    e.preventDefault();
+    const cleanSubject = lessonSubject.trim();
+    if (!cleanSubject) return;
+    const monday = getMondayYmd(weekStartYmd || todayYmd);
+    const slotDate = addDaysYmd(monday, selectedWeekday - 1);
+
+    let updated: LessonSlot[];
+    if (editingLessonId) {
+      updated = timetable.map((l) =>
+        l.id === editingLessonId
+          ? {
+              ...l,
+              subject: cleanSubject,
+              room: lessonRoom.trim(),
+              startTime: lessonStart,
+              endTime: lessonEnd,
+            }
+          : l,
+      );
+    } else {
+      const nextNum = dayLessons.length + 1;
+      const newSlot: LessonSlot = {
+        id: `lesson-${selectedWeekday}-${Date.now()}`,
+        dayOfWeek: selectedWeekday,
+        date: slotDate,
+        lessonNumber: nextNum,
+        startTime: lessonStart,
+        endTime: lessonEnd,
+        subject: cleanSubject,
+        room: lessonRoom.trim(),
+        teacher: '',
+      };
+      updated = [...timetable, newSlot];
+    }
+
+    // Re-index lesson numbers cleanly per day sorted by startTime
+    const reindexed = updated
+      .slice()
+      .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.startTime.localeCompare(b.startTime));
+    const counts = new Map<DayOfWeek, number>();
+    const normalized = reindexed.map((l) => {
+      const n = (counts.get(l.dayOfWeek) ?? 0) + 1;
+      counts.set(l.dayOfWeek, n);
+      return { ...l, lessonNumber: n };
+    });
+
+    onUpdateTimetable(normalized);
+    setLessonFormOpen(false);
+    setEditingLessonId(null);
+    setLessonSubject('');
+    setLessonRoom('');
+  };
+
+  const handleDeleteLesson = (id: string) => {
+    onUpdateTimetable(timetable.filter((l) => l.id !== id));
+  };
+
+  // Month helpers
+  const monthCells = useMemo(() => getMonthDaysGrid(viewYear, viewMonth), [viewYear, viewMonth]);
+  const monthLabel = useMemo(() => {
+    const dt = new Date(viewYear, viewMonth, 1);
+    return dt.toLocaleDateString(lang === 'pl' ? 'pl-PL' : 'en-US', {
+      month: 'long',
+      year: 'numeric',
+    });
+  }, [viewYear, viewMonth, lang]);
+
+  const monthWeekdayHeaders =
+    lang === 'pl'
+      ? ['Pon', 'Wt', 'Śr', 'Czw', 'Pt', 'Sob', 'Nd']
+      : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  const selectedDaySchedule = useMemo(
     () => getDaySchedule(selectedDate, timetable, exemptions),
     [selectedDate, timetable, exemptions],
   );
-  const selectedPlaces = useMemo(
-    () => getCommutePlacesForDate(selectedDate, commutePlaces),
-    [selectedDate, commutePlaces],
+  const selectedDayTests = useMemo(
+    () => tests.filter((t) => t.date === selectedDate),
+    [tests, selectedDate],
   );
-  const selectedDerived = derivedTasks.filter((t) => t.targetDate === selectedDate);
-  const selectedOneOffs = oneOffTasks.filter((t) => t.targetDate === selectedDate);
-  const selectedHw = homework.filter((h) => h.dueDate === selectedDate);
-  const selectedTests = tests.filter((t) => t.date === selectedDate);
-  const selectedStudySessions = useMemo(
-    () =>
-      settings.showStudyBlocks === false
-        ? []
-        : getStudySessionsForDate(selectedDate, tests, settings),
-    [selectedDate, tests, settings],
+  const selectedDayHomework = useMemo(
+    () => homework.filter((h) => h.dueDate === selectedDate),
+    [homework, selectedDate],
   );
-  const selectedPersonalBlocks = useMemo(
-    () =>
-      resolvePersonalBlocksForDate({
-        date: selectedDate,
-        blocks: settings.personalTimeBlocks,
-        timetable,
-        exemptions,
-        lang,
-        settings,
-        homework,
-        tests,
-      }),
-    [selectedDate, settings, timetable, exemptions, lang, homework, tests],
+  const selectedDayOneOffs = useMemo(
+    () => oneOffTasks.filter((t) => t.targetDate === selectedDate || t.deadlineDate === selectedDate),
+    [oneOffTasks, selectedDate],
   );
 
-  const handlePrev = () => {
-    if (viewMode === 'week') {
-      setCursorMonday((m) => addDaysYmd(m, -7));
-    } else {
-      setCursorMonth((prev) =>
-        prev.month === 0
-          ? { year: prev.year - 1, month: 11 }
-          : { year: prev.year, month: prev.month - 1 },
-      );
-    }
+  const sortedUpcomingTests = useMemo(() => {
+    const q = upcomingQuery.trim().toLowerCase();
+    return [...tests]
+      .filter(
+        (t) =>
+          !q ||
+          t.subject.toLowerCase().includes(q) ||
+          t.title.toLowerCase().includes(q) ||
+          t.category.toLowerCase().includes(q),
+      )
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }, [tests, upcomingQuery]);
+  const sortedUpcomingHomework = useMemo(() => {
+    const q = upcomingQuery.trim().toLowerCase();
+    return [...homework]
+      .filter(
+        (h) =>
+          !q ||
+          h.subject.toLowerCase().includes(q) ||
+          h.title.toLowerCase().includes(q),
+      )
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  }, [homework, upcomingQuery]);
+
+  const shiftMonth = (delta: number) => {
+    const d = new Date(viewYear, viewMonth + delta, 1);
+    setViewYear(d.getFullYear());
+    setViewMonth(d.getMonth());
   };
-
-  const handleNext = () => {
-    if (viewMode === 'week') {
-      setCursorMonday((m) => addDaysYmd(m, 7));
-    } else {
-      setCursorMonth((prev) =>
-        prev.month === 11
-          ? { year: prev.year + 1, month: 0 }
-          : { year: prev.year, month: prev.month + 1 },
-      );
-    }
-  };
-
-  const handleToday = () => {
-    setSelectedDate(todayYmd);
-    setCursorMonday(getMondayYmd(todayYmd));
-    const dt = parseYmd(todayYmd);
-    setCursorMonth({ year: dt.getFullYear(), month: dt.getMonth() });
-  };
-
-  const sortedAllTests = useMemo(
-    () => [...tests].sort((a, b) => a.date.localeCompare(b.date)),
-    [tests],
-  );
-  const sortedAllHomework = useMemo(
-    () => [...homework].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
-    [homework],
-  );
-
-  const heading =
-    viewMode === 'list'
-      ? tr(lang, 'Sprawdziany i zadania', 'Exams & Homework')
-      : viewMode === 'week'
-        ? `${formatShortDate(weekDates[0], lang)} – ${formatShortDate(weekDates[4], lang)}`
-        : new Date(cursorMonth.year, cursorMonth.month, 1).toLocaleDateString(getLocale(lang), {
-            month: 'long',
-            year: 'numeric',
-          });
 
   return (
-    <div className="h-full w-full overflow-hidden flex flex-col max-w-6xl mx-auto px-4 sm:px-6 py-4 gap-4">
-      {/* Top Toolbar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-[#070B14] border border-blue-950 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setViewMode('week')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                viewMode === 'week' ? 'bg-blue-500 text-black' : 'text-blue-400 hover:text-blue-200'
-              }`}
-            >
-              {tr(lang, 'Tydzień', 'Week')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('month')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                viewMode === 'month'
-                  ? 'bg-blue-500 text-black'
-                  : 'text-blue-400 hover:text-blue-200'
-              }`}
-            >
-              {tr(lang, 'Miesiąc', 'Month')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                viewMode === 'list'
-                  ? 'bg-blue-500 text-black'
-                  : 'text-blue-400 hover:text-blue-200'
-              }`}
-            >
-              {tr(lang, 'Lista', 'List')}
-            </button>
+    <div
+      ref={scroll.containerRef}
+      onScroll={scroll.handleScroll}
+      className="h-full w-full overflow-y-auto overscroll-contain"
+    >
+      <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-6 pb-28 lg:pb-10 space-y-5">
+        {/* Header + 3-Way Segmented Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Plan i kalendarz', 'Schedule')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+              {tr(
+                lang,
+                'Lekcje, bloki dnia, miesiąc oraz nadchodzące sprawdziany i zadania',
+                'Weekly lessons, personal routine, monthly calendar, and upcoming exams',
+              )}
+            </p>
           </div>
 
-          <h1 className="text-sm sm:text-base font-bold font-mono tabular-nums text-blue-200 whitespace-nowrap capitalize">
-            {heading}
-          </h1>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {viewMode !== 'list' && (
-            <>
-              <button
-                type="button"
-                onClick={handlePrev}
-                aria-label={tr(lang, 'Poprzedni', 'Previous')}
-                className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center bg-[#070B14] border border-blue-950 hover:border-blue-500 rounded-lg text-blue-300"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleToday}
-                className="px-3 min-h-[36px] text-xs font-semibold bg-[#070B14] border border-blue-950 hover:border-blue-500 rounded-lg text-blue-300 whitespace-nowrap"
-              >
-                {tr(lang, 'Dziś', 'Today')}
-              </button>
-              <button
-                type="button"
-                onClick={handleNext}
-                aria-label={tr(lang, 'Następny', 'Next')}
-                className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center bg-[#070B14] border border-blue-950 hover:border-blue-500 rounded-lg text-blue-300"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={onOpenQuickAddSheet}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-lg whitespace-nowrap"
+          <div
+            role="tablist"
+            aria-label={tr(lang, 'Widok planu', 'Schedule views')}
+            className="flex items-center p-1 bg-slate-200/70 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {tr(lang, 'Dodaj', 'Add Event')}
-          </button>
+            {(
+              [
+                ['week', tr(lang, 'Tydzień', 'Week')],
+                ['month', tr(lang, 'Miesiąc', 'Month')],
+                ['upcoming', tr(lang, 'Nadchodzące', 'Upcoming')],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={subView === id}
+                onClick={() => setSubView(id)}
+                className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  subView === id
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
 
-      {/* Main Split: scrolls cleanly inside its own pane on mobile, side-by-side on desktop */}
-      <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 gap-4 overflow-hidden">
-        {/* Calendar Grid / All Exams & Homework List Pane */}
-        <div className="flex-1 min-h-0 lg:col-span-8 overflow-y-auto no-scrollbar">
-          {viewMode === 'list' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* All Exams & Quizzes */}
-              <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-4 sm:p-5 space-y-3">
-                <div className="pb-2.5 border-b border-blue-950 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-rose-400">
-                    {tr(
-                      lang,
-                      `Sprawdziany i kartkówki (${sortedAllTests.length})`,
-                      `Exams & Quizzes (${sortedAllTests.length})`,
-                    )}
+        {/* SUBVIEW 1: WEEK (School Timetable + Personal Routine + Study Start Anchor) */}
+        {subView === 'week' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: School Timetable Editor by Weekday */}
+            <section className="lg:col-span-6 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                    {tr(lang, 'Plan lekcji', 'School Timetable')}
                   </h2>
-                </div>
-                {sortedAllTests.length === 0 ? (
-                  <p className="text-xs text-blue-500">
-                    {tr(lang, 'Brak zapisanych sprawdzianów.', 'No exams or quizzes scheduled.')}
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    {tr(lang, 'Wybierz dzień i dodaj lub popraw lekcje', 'Pick a weekday to add or edit classes')}
                   </p>
-                ) : (
-                  <div className="divide-y divide-blue-950/80">
-                    {sortedAllTests.map((t) => {
-                      const noteCount = t.sharedNotes?.length ?? 0;
-                      return (
-                        <div
-                          key={t.id}
-                          className="py-2.5 flex items-start justify-between gap-2 text-xs"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedDate(t.date)}
-                            className="min-w-0 flex-1 text-left hover:opacity-90"
-                          >
-                            <div className="font-mono text-[11px] text-rose-400 tabular-nums">
-                              {formatShortDate(t.date, lang)} · {t.category}
-                            </div>
-                            <div className="text-blue-200 font-semibold mt-0.5 truncate">
-                              {t.subject}: {t.title}
-                            </div>
-                            {noteCount > 0 && (
-                              <div className="text-[11px] text-cyan-300/90 truncate mt-0.5">
-                                {t.sharedNotes![noteCount - 1].text}
-                              </div>
-                            )}
-                          </button>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onOpenExamNotes(t)}
-                              title={tr(lang, 'Wspólne notatki klasy', 'Shared class notes')}
-                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                                noteCount > 0
-                                  ? 'border-cyan-500/50 text-cyan-300 bg-cyan-950/25 hover:border-cyan-400'
-                                  : 'border-blue-900 text-blue-300 hover:border-blue-500'
-                              }`}
-                            >
-                              <FileText className="h-3 w-3" />
-                              <span>
-                                {noteCount > 0
-                                  ? tr(lang, `Notatki (${noteCount})`, `Notes (${noteCount})`)
-                                  : tr(lang, 'Notatki', 'Notes')}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteTest(t.id)}
-                              aria-label={tr(
-                                lang,
-                                `Usuń sprawdzian ${t.subject}`,
-                                `Delete exam ${t.subject}`,
-                              )}
-                              title={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
-                              className="p-1.5 text-blue-500 hover:text-rose-400 border border-transparent hover:border-rose-900/60 rounded-lg transition-colors"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewLessonForm}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4" />
+                  {tr(lang, 'Dodaj lekcję', 'Add Lesson')}
+                </button>
+              </div>
+
+              {/* Mon–Fri Picker */}
+              <div className="grid grid-cols-5 gap-1.5">
+                {WEEKDAYS.map((dow) => {
+                  const active = selectedWeekday === dow;
+                  const count = timetable.filter((l) => l.dayOfWeek === dow).length;
+                  return (
+                    <button
+                      key={dow}
+                      type="button"
+                      onClick={() => {
+                        setSelectedWeekday(dow);
+                        setLessonFormOpen(false);
+                      }}
+                      className={`min-h-[46px] px-2 py-1.5 rounded-xl border text-center transition-colors ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{weekdayShortLabel(dow, lang)}</div>
+                      <div
+                        className={`font-mono text-[10px] tabular-nums ${
+                          active ? 'text-blue-100' : 'text-slate-400 dark:text-zinc-500'
+                        }`}
+                      >
+                        {count}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Inline Add / Edit Lesson Form */}
+              {lessonFormOpen && (
+                <form
+                  onSubmit={handleSaveLesson}
+                  className="p-4 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">
+                      {editingLessonId
+                        ? tr(lang, 'Edytuj lekcję', 'Edit Lesson')
+                        : `${tr(lang, 'Nowa lekcja', 'New Lesson')} · ${weekdayShortLabel(selectedWeekday, lang)}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLessonFormOpen(false)}
+                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={lessonSubject}
+                      onChange={(e) => setLessonSubject(e.target.value)}
+                      placeholder={tr(lang, 'Przedmiot (np. Matematyka)', 'Subject (e.g. Math)')}
+                      className="min-h-[42px] px-3 text-sm bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      value={lessonRoom}
+                      onChange={(e) => setLessonRoom(e.target.value)}
+                      placeholder={tr(lang, 'Sala (opcjonalnie, np. 204)', 'Room (optional, e.g. 204)')}
+                      className="min-h-[42px] px-3 text-sm bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        {tr(lang, 'Start', 'Start')}
+                      </span>
+                      <input
+                        type="time"
+                        required
+                        value={lessonStart}
+                        onChange={(e) => setLessonStart(e.target.value)}
+                        className="w-full min-h-[42px] px-3 text-sm font-mono bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        {tr(lang, 'Koniec', 'End')}
+                      </span>
+                      <input
+                        type="time"
+                        required
+                        value={lessonEnd}
+                        onChange={(e) => setLessonEnd(e.target.value)}
+                        className="w-full min-h-[42px] px-3 text-sm font-mono bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setLessonFormOpen(false)}
+                      className="px-3.5 min-h-[40px] text-xs font-semibold text-slate-600 dark:text-zinc-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800 rounded-xl"
+                    >
+                      {tr(lang, 'Anuluj', 'Cancel')}
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl"
+                    >
+                      {editingLessonId ? tr(lang, 'Zapisz zmiany', 'Save Changes') : tr(lang, 'Dodaj', 'Add')}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Lesson List */}
+              {dayLessons.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500 dark:text-zinc-400 border border-dashed border-slate-200 dark:border-zinc-800 rounded-xl">
+                  {tr(lang, 'Brak lekcji w ten dzień. Kliknij „Dodaj lekcję”.', 'No classes on this day yet. Tap "Add Lesson".')}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 border border-slate-200/80 dark:border-zinc-800 rounded-xl overflow-hidden">
+                  {dayLessons.map((lesson) => (
+                    <div
+                      key={lesson.id}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-white dark:bg-zinc-900"
+                    >
+                      <div className="min-w-0 flex items-center gap-3">
+                        <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                          {lesson.startTime}–{lesson.endTime}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                            {lesson.subject}
                           </div>
+                          {lesson.room && (
+                            <div className="text-xs text-slate-500 dark:text-zinc-400">
+                              {tr(lang, 'Sala', 'Room')} {lesson.room}
+                            </div>
+                          )}
                         </div>
-                      );
-                    })}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditLessonForm(lesson)}
+                          aria-label={tr(lang, 'Edytuj lekcję', 'Edit lesson')}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLesson(lesson.id)}
+                          aria-label={tr(lang, 'Usuń lekcję', 'Delete lesson')}
+                          className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Right: Collapsible Personal Routine Blocks + Study Start Anchor */}
+            <div className="lg:col-span-6 space-y-4">
+              <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowRoutineSection((v) => !v)}
+                  className="w-full min-h-[56px] px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                      <Clock className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>{tr(lang, 'Rutyna dnia i start nauki', 'Daily Routine & Study Start')}</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                      {(settings.personalTimeBlocks ?? []).length}{' '}
+                      {tr(lang, 'bloków', 'blocks')} · {tr(lang, 'Nauka', 'Study')} {settings.studyStartTime}
+                    </p>
+                  </div>
+                  {showRoutineSection ? (
+                    <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {showRoutineSection && (
+                  <div className="px-4 sm:px-5 pb-5 pt-2 border-t border-slate-100 dark:border-zinc-800 space-y-4">
+                    <StudyStartAnchorControl
+                      settings={settings}
+                      timetable={timetable}
+                      exemptions={exemptions}
+                      referenceDateYmd={todayYmd}
+                      onUpdateSettings={onUpdateSettings}
+                    />
+
+                    <PersonalBlocksManager
+                      blocks={settings.personalTimeBlocks ?? []}
+                      timetable={timetable}
+                      exemptions={exemptions}
+                      referenceDateYmd={todayYmd}
+                      lang={lang}
+                      settings={settings}
+                      homework={homework}
+                      tests={tests}
+                      onSaveBlocks={(personalTimeBlocks) => onUpdateSettings({ personalTimeBlocks })}
+                    />
                   </div>
                 )}
-              </section>
+              </div>
+            </div>
+          </div>
+        )}
 
-              {/* All Homework */}
-              <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-4 sm:p-5 space-y-3">
-                <div className="pb-2.5 border-b border-blue-950 flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-blue-300">
-                    {tr(
-                      lang,
-                      `Prace domowe (${sortedAllHomework.length})`,
-                      `Homework (${sortedAllHomework.length})`,
-                    )}
+        {/* SUBVIEW 2: MONTH CALENDAR */}
+        {subView === 'month' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <section className="lg:col-span-7 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 capitalize">
+                  {monthLabel}
+                </h2>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => shiftMonth(-1)}
+                    aria-label={tr(lang, 'Poprzedni miesiąc', 'Previous month')}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewYear(todayDateObj.getFullYear());
+                      setViewMonth(todayDateObj.getMonth());
+                      setSelectedDate(todayYmd);
+                    }}
+                    className="px-3 min-h-[40px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                  >
+                    {tr(lang, 'Dziś', 'Today')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => shiftMonth(1)}
+                    aria-label={tr(lang, 'Następny miesiąc', 'Next month')}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {monthWeekdayHeaders.map((w) => (
+                  <div key={w} className="py-1 text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                    {w}
+                  </div>
+                ))}
+                {monthCells.map((cell) => {
+                  const isSelected = cell.date === selectedDate;
+                  const isToday = cell.date === todayYmd;
+                  const hasTest = tests.some((t) => t.date === cell.date);
+                  const hasHw = homework.some((h) => h.dueDate === cell.date && !h.completed);
+                  const hasEx = exemptions.some((e) => e.date === cell.date);
+                  const dayNum = Number(cell.date.slice(8, 10));
+
+                  return (
+                    <button
+                      key={cell.date}
+                      type="button"
+                      onClick={() => setSelectedDate(cell.date)}
+                      className={`min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-1 transition-colors border ${
+                        isSelected
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : isToday
+                            ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                            : cell.inMonth
+                              ? 'bg-transparent border-transparent hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-900 dark:text-zinc-100'
+                              : 'bg-transparent border-transparent text-slate-300 dark:text-zinc-600'
+                      }`}
+                    >
+                      <span className="font-mono text-xs font-semibold tabular-nums">{dayNum}</span>
+                      <span className="flex items-center gap-0.5 h-1.5">
+                        {hasTest && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-rose-500'}`}
+                          />
+                        )}
+                        {hasHw && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-blue-200' : 'bg-amber-500'}`}
+                          />
+                        )}
+                        {hasEx && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-emerald-200' : 'bg-emerald-500'}`}
+                          />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Selected Day Summary Panel */}
+            <section className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-zinc-800">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50 capitalize">
+                    {formatWeekdayLong(selectedDate, lang)}
+                  </h3>
+                  <div className="font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                    {formatShortDate(selectedDate, lang)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenDayInShorts(selectedDate)}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl whitespace-nowrap"
+                >
+                  <span>{tr(lang, 'Otwórz w Dziś', 'Open in Today')}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {selectedDayTests.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                    {tr(lang, 'Sprawdziany', 'Exams')}
+                  </div>
+                  {selectedDayTests.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                          {t.subject}: {t.title}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-zinc-400">{t.category}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenExamNotes(t)}
+                        className="px-2.5 min-h-[34px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        {tr(lang, 'Notatki', 'Notes')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedDayHomework.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                    {tr(lang, 'Prace domowe', 'Homework')}
+                  </div>
+                  {selectedDayHomework.map((h) => (
+                    <div
+                      key={h.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 text-sm text-slate-800 dark:text-zinc-200"
+                    >
+                      <span className="font-semibold">{h.subject}:</span> {h.title}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedDayOneOffs.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                    {tr(lang, 'Zadania', 'Tasks')}
+                  </div>
+                  {selectedDayOneOffs.map((task) => (
+                    <div
+                      key={task.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-sm text-slate-800 dark:text-zinc-200"
+                    >
+                      <span className="truncate">{task.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteOneOff(task.id)}
+                        className="p-1 text-slate-400 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-500 dark:text-zinc-400">
+                  {tr(lang, `Lekcje (${selectedDaySchedule.activeLessons.length})`, `Classes (${selectedDaySchedule.activeLessons.length})`)}
+                </div>
+                {selectedDaySchedule.activeLessons.length === 0 ? (
+                  <p className="text-xs text-slate-400 dark:text-zinc-500">
+                    {tr(lang, 'Brak lekcji tego dnia.', 'No classes on this day.')}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {selectedDaySchedule.activeLessons.map((l) => (
+                      <div key={l.id} className="py-2 flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-800 dark:text-zinc-200">{l.subject}</span>
+                        <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                          {l.startTime}–{l.endTime}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* SUBVIEW 3: UPCOMING EXAMS, HOMEWORK & EXEMPTIONS */}
+        {subView === 'upcoming' && (
+          <div className="space-y-4">
+            {/* Fast lookup filter so finding any exam or homework takes 1 second */}
+            <div className="relative">
+              <Search className="h-4 w-4 text-slate-400 dark:text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={upcomingQuery}
+                onChange={(e) => setUpcomingQuery(e.target.value)}
+                placeholder={tr(
+                  lang,
+                  'Szukaj przedmiotu, sprawdzianu lub pracy domowej...',
+                  'Search subject, exam, or homework...',
+                )}
+                className="w-full min-h-[44px] pl-10 pr-4 text-sm bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              {/* Upcoming Exams */}
+              <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
+                <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                  {tr(lang, `Sprawdziany (${sortedUpcomingTests.length})`, `Exams & Quizzes (${sortedUpcomingTests.length})`)}
+                </h2>
+                <button
+                  type="button"
+                  onClick={onOpenQuickAddSheet}
+                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  + {tr(lang, 'Dodaj', 'Add')}
+                </button>
+              </div>
+              {sortedUpcomingTests.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
+                  {tr(lang, 'Brak zapisanych sprawdzianów.', 'No exams scheduled.')}
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {sortedUpcomingTests.map((t) => {
+                    const noteCount = t.sharedNotes?.length ?? 0;
+                    return (
+                      <div key={t.id} className="py-3 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-mono text-xs text-rose-600 dark:text-rose-400 tabular-nums">
+                            {formatShortDate(t.date, lang)} · {t.category}
+                          </div>
+                          <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                            {t.subject}: {t.title}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenExamNotes(t)}
+                            className="inline-flex items-center gap-1 px-2.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-lg whitespace-nowrap"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                            <span>{noteCount > 0 ? noteCount : tr(lang, 'Notatki', 'Notes')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTest(t.id)}
+                            aria-label={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Homework & Exemptions */}
+            <div className="space-y-6">
+              <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                    {tr(lang, `Prace domowe (${sortedUpcomingHomework.length})`, `Homework (${sortedUpcomingHomework.length})`)}
                   </h2>
                 </div>
-                {sortedAllHomework.length === 0 ? (
-                  <p className="text-xs text-blue-500">
+                {sortedUpcomingHomework.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
                     {tr(lang, 'Brak zapisanych prac domowych.', 'No homework saved.')}
                   </p>
                 ) : (
-                  <div className="divide-y divide-blue-950/80">
-                    {sortedAllHomework.map((h) => (
-                      <div
-                        key={h.id}
-                        className="py-2.5 flex items-start justify-between gap-2.5 text-xs"
-                      >
+                  <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {sortedUpcomingHomework.map((h) => (
+                      <div key={h.id} className="py-3 flex items-center justify-between gap-3">
                         <button
                           type="button"
-                          onClick={() => setSelectedDate(h.dueDate)}
-                          className="min-w-0 flex-1 text-left hover:opacity-90"
+                          onClick={() => onToggleHomework(h.id)}
+                          className="min-w-0 flex-1 flex items-start gap-3 text-left"
                         >
-                          <div className="font-mono text-[11px] text-blue-400 tabular-nums">
-                            {formatShortDate(h.dueDate, lang)} · {h.subject}
-                          </div>
-                          <div
-                            className={`font-semibold mt-0.5 truncate ${
-                              h.completed ? 'line-through text-blue-600' : 'text-blue-200'
+                          <span
+                            className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
+                              h.completed
+                                ? 'bg-blue-600 border-blue-600 text-white'
+                                : 'border-slate-300 dark:border-zinc-600'
                             }`}
                           >
-                            {h.title}
+                            {h.completed && <Check className="h-3 w-3 stroke-[3]" />}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                              {formatShortDate(h.dueDate, lang)} · {h.subject}
+                            </div>
+                            <div
+                              className={`text-sm font-medium ${
+                                h.completed
+                                  ? 'line-through text-slate-400 dark:text-zinc-500'
+                                  : 'text-slate-900 dark:text-zinc-100'
+                              }`}
+                            >
+                              {h.title}
+                            </div>
                           </div>
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeleteHomework(h.id)}
-                          aria-label={tr(
-                            lang,
-                            `Usuń pracę domową ${h.subject}`,
-                            `Delete homework ${h.subject}`,
-                          )}
-                          title={tr(lang, 'Usuń pracę domową', 'Delete homework')}
-                          className="p-1.5 text-blue-500 hover:text-rose-400 border border-transparent hover:border-rose-900/60 rounded-lg shrink-0 transition-colors"
+                          aria-label={tr(lang, 'Usuń pracę domową', 'Delete homework')}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg shrink-0"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -430,618 +956,38 @@ export function CalendarPage({
                   </div>
                 )}
               </section>
-            </div>
-          ) : viewMode === 'week' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-5 bg-[#070B14] border border-blue-950 rounded-2xl divide-y sm:divide-y-0 sm:divide-x divide-blue-950 overflow-hidden lg:min-h-full">
-              {weekDates.map((date) => {
-                const isSelected = date === selectedDate;
-                const isToday = date === todayYmd;
-                const sched = getDaySchedule(date, timetable, exemptions);
-                const places = getCommutePlacesForDate(date, commutePlaces);
-                const dDerived = derivedTasks.filter((t) => t.targetDate === date);
-                const dOneOffs = oneOffTasks.filter((t) => t.targetDate === date);
-                const dHw = homework.filter((h) => h.dueDate === date);
-                const dTests = tests.filter((t) => t.date === date);
-                const dStudy = getStudySessionsForDate(date, tests, settings);
 
-                return (
-                  <button
-                    key={date}
-                    type="button"
-                    onClick={() => setSelectedDate(date)}
-                    className={`p-3.5 text-left flex flex-col gap-2.5 transition-colors min-w-0 ${
-                      isSelected ? 'bg-blue-950/60' : 'hover:bg-blue-950/30'
-                    }`}
-                  >
-                    <div className="pb-2 border-b border-blue-950 w-full">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span
-                          className={`text-xs font-bold ${
-                            isToday ? 'text-blue-200' : 'text-blue-300'
-                          }`}
-                        >
-                          {formatWeekdayShort(date, lang)}
-                        </span>
-                        <span className="font-mono text-xs tabular-nums text-blue-400">
-                          {formatShortDate(date, lang)}
-                        </span>
-                      </div>
-                      <div className="font-mono text-[11px] tabular-nums text-blue-500 mt-0.5">
-                        {sched.dismissalTime
-                          ? tr(lang, `Koniec ${sched.dismissalTime}`, `Out ${sched.dismissalTime}`)
-                          : tr(lang, 'Brak lekcji', 'No classes')}
-                      </div>
-                      {places.length > 0 && (
-                        <div className="text-[11px] text-cyan-300 truncate">
-                          {places.map((p) => p.name).join(', ')}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-2 text-xs w-full min-w-0">
-                      {dDerived.map((t) => (
-                        <div key={t.id} className="min-w-0">
-                          <div className="font-mono text-[10px] font-semibold text-amber-300 truncate">
-                            {t.triggerTime} · {t.placeName}
-                          </div>
-                          <div className="text-blue-200 line-clamp-2">{t.title}</div>
-                        </div>
-                      ))}
-                      {dOneOffs.map((t) => (
-                        <div key={t.id} className="min-w-0">
-                          <div className="text-[10px] font-semibold text-rose-400">
-                            {t.location === 'at-school'
-                              ? tr(lang, 'W szkole', 'At school')
-                              : tr(lang, 'Pilne', 'Urgent')}
-                          </div>
-                          <div className="text-blue-100 line-clamp-2">{t.title}</div>
-                        </div>
-                      ))}
-                      {dTests.map((t) => (
-                        <div key={t.id} className="min-w-0">
-                          <div className="text-[10px] font-semibold text-rose-400">
-                            {t.category}
-                          </div>
-                          <div className="text-blue-200 truncate">{t.subject}</div>
-                        </div>
-                      ))}
-                      {dStudy.map((s) => (
-                        <div key={s.studyKey} className="min-w-0">
-                          <div className="text-[10px] font-semibold text-cyan-300 truncate">
-                            {s.phase === 'learn'
-                              ? tr(lang, 'Nauka', 'Learn')
-                              : tr(lang, 'Powtórka', 'Repeat')}{' '}
-                            · D{s.dayNumber}/{s.totalDays}
-                          </div>
-                          <div className="text-blue-300 truncate">{s.test.subject}</div>
-                        </div>
-                      ))}
-                      {dHw.map((h) => (
-                        <div key={h.id} className="min-w-0">
-                          <div className="text-[10px] text-blue-400 truncate">
-                            {tr(lang, 'PD', 'HW')} · {h.subject}
-                          </div>
-                          <div className="text-blue-300 truncate">{h.title}</div>
-                        </div>
-                      ))}
-                      {sched.dayExemptions.map((ex) => (
-                        <div key={ex.id} className="text-[11px] text-cyan-300 truncate">
-                          {tr(lang, 'Zwoln.:', 'Exempt:')} {ex.subject || ex.reason}
-                        </div>
-                      ))}
-                      {sched.activeLessons.length > 0 && (
-                        <div className="pt-1.5 mt-1 border-t border-blue-950/80 space-y-1">
-                          {sched.activeLessons.map((lesson) => (
-                            <div
-                              key={lesson.id}
-                              className="flex items-baseline gap-1.5 text-[11px] min-w-0"
-                            >
-                              <span className="font-mono text-[10px] tabular-nums text-blue-500 shrink-0">
-                                {lesson.startTime}
-                              </span>
-                              <span className="text-blue-300 truncate">{lesson.subject}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="bg-[#070B14] border border-blue-950 rounded-2xl overflow-hidden">
-              <div className="grid grid-cols-7 border-b border-blue-950 text-[11px] font-semibold text-blue-400">
-                {(lang === 'pl'
-                  ? ['Pon', 'Wt', 'Śr', 'Czw', 'Pt', 'Sob', 'Ndz']
-                  : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-                ).map((d) => (
-                  <div key={d} className="px-2 py-2">
-                    {d}
-                  </div>
-                ))}
-              </div>
-              <div className="grid grid-cols-7 divide-x divide-y divide-blue-950">
-                {monthDates.map((date) => {
-                  const dt = parseYmd(date);
-                  const inMonth = dt.getMonth() === cursorMonth.month;
-                  const isSelected = date === selectedDate;
-                  const isToday = date === todayYmd;
-                  const dDerived = derivedTasks.filter((t) => t.targetDate === date);
-                  const dOneOffs = oneOffTasks.filter((t) => t.targetDate === date);
-                  const dTests = tests.filter((t) => t.date === date);
-                  const dHw = homework.filter((h) => h.dueDate === date);
-
-                  return (
-                    <button
-                      key={date}
-                      type="button"
-                      onClick={() => setSelectedDate(date)}
-                      className={`min-h-[76px] p-1.5 sm:p-2 text-left flex flex-col gap-0.5 transition-colors min-w-0 ${
-                        isSelected ? 'bg-blue-950/60' : 'hover:bg-blue-950/30'
-                      } ${!inMonth ? 'opacity-35' : ''}`}
-                    >
-                      <span
-                        className={`font-mono text-xs tabular-nums ${
-                          isToday ? 'font-bold text-blue-200 underline' : 'text-blue-300'
-                        }`}
-                      >
-                        {dt.getDate()}
-                      </span>
-                      {dDerived.slice(0, 1).map((t) => (
-                        <span key={t.id} className="text-[10px] truncate text-amber-300 font-medium">
-                          {t.triggerTime} {t.placeName}
-                        </span>
-                      ))}
-                      {dOneOffs.slice(0, 1).map((t) => (
-                        <span key={t.id} className="text-[10px] truncate text-rose-400 font-medium">
-                          {t.title}
-                        </span>
-                      ))}
-                      {dTests.slice(0, 1).map((t) => (
-                        <span key={t.id} className="text-[10px] truncate text-rose-400">
-                          {t.subject}
-                        </span>
-                      ))}
-                      {dHw.slice(0, 1).map((h) => (
-                        <span key={h.id} className="text-[10px] truncate text-blue-400">
-                          HW: {h.subject}
-                        </span>
-                      ))}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Selected Day Inspector */}
-        <section className="shrink-0 lg:col-span-4 max-h-[240px] lg:max-h-none bg-[#070B14] border border-blue-950 rounded-2xl p-4 sm:p-5 flex flex-col justify-between overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-3.5 pr-0.5">
-            <div className="pb-2.5 border-b border-blue-950">
-              <div className="text-sm sm:text-base font-bold text-blue-200">
-                {formatWeekdayLong(selectedDate, lang)}, {formatShortDate(selectedDate, lang)}
-              </div>
-              <div className="text-xs text-blue-400 mt-0.5">
-                {selectedSchedule.dismissalTime
-                  ? tr(
-                      lang,
-                      `Koniec lekcji o ${selectedSchedule.dismissalTime}`,
-                      `Out at ${selectedSchedule.dismissalTime}`,
-                    )
-                  : tr(lang, 'Brak lekcji', 'No classes')}
-                {selectedPlaces.length > 0 && (
-                  <>
-                    {' · '}
-                    <span className="text-cyan-300">
-                      {tr(lang, 'Po drodze:', 'Passes')}{' '}
-                      {selectedPlaces.map((p) => p.name).join(', ')}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {selectedDerived.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-amber-300">
-                  {tr(lang, 'Sprawy po lekcjach', 'Dismissal Errands')}
-                </div>
-                {selectedDerived.map((t) => (
-                  <div key={t.id} className="text-xs text-blue-200">
-                    <span className="font-mono tabular-nums text-blue-400">{t.triggerTime}</span> ·{' '}
-                    {t.title}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {selectedOneOffs.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-rose-400">
-                  {tr(lang, 'Zadania i sprawy', 'Urgent One-Offs')}
-                </div>
-                {selectedOneOffs.map((t) => (
-                  <div key={t.id} className="flex items-start justify-between gap-2 text-xs">
-                    <span className="text-blue-200">{t.title}</span>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteOneOff(t.id)}
-                      aria-label={tr(lang, 'Usuń zadanie', 'Remove task')}
-                      className="text-blue-500 hover:text-rose-400 shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {selectedStudySessions.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-cyan-300">
-                  {tr(lang, 'Nauka w kanale dnia', 'Study in Feed')}
-                </div>
-                {selectedStudySessions.map((s) => {
-                  const noteCount = s.test.sharedNotes?.length ?? 0;
-                  return (
-                    <div key={s.studyKey} className="flex items-start justify-between gap-2 text-xs">
-                      <span className="text-blue-200 min-w-0">
-                        <span className="font-mono text-blue-400">
-                          {s.phase === 'learn'
-                            ? tr(lang, 'Nauka', 'Learn')
-                            : tr(lang, 'Powtórka', 'Repeat')}{' '}
-                          {s.dayNumber}/{s.totalDays}
-                        </span>{' '}
-                        · {s.test.subject}: {s.test.title}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onOpenExamNotes(s.test)}
-                          title={tr(lang, 'Wspólne notatki', 'Shared notes')}
-                          className="text-cyan-300 hover:text-blue-200 underline whitespace-nowrap"
-                        >
-                          {noteCount > 0
-                            ? tr(lang, `Notatki (${noteCount})`, `Notes (${noteCount})`)
-                            : tr(lang, 'Notatki', 'Notes')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTest(s.test.id)}
-                          aria-label={tr(lang, 'Usuń sprawdzian', 'Remove exam')}
-                          title={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
-                          className="text-blue-500 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedTests.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-rose-400">
-                  {tr(lang, 'Sprawdziany', 'Tests')}
-                </div>
-                {selectedTests.map((t) => {
-                  const noteCount = t.sharedNotes?.length ?? 0;
-                  return (
-                    <div key={t.id} className="flex items-start justify-between gap-2 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-blue-200">
-                          {t.subject} ({t.category}): {t.title}
-                        </div>
-                        {noteCount > 0 && (
-                          <div className="text-[11px] text-cyan-300/90 truncate mt-0.5">
-                            {t.sharedNotes![noteCount - 1].text}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onOpenExamNotes(t)}
-                          className="text-cyan-300 hover:text-blue-200 underline whitespace-nowrap"
-                        >
-                          {noteCount > 0
-                            ? tr(lang, `Notatki (${noteCount})`, `Notes (${noteCount})`)
-                            : tr(lang, 'Notatki', 'Notes')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenTestStudyInFeed(t)}
-                          className="text-blue-400 hover:text-blue-200 underline whitespace-nowrap"
-                        >
-                          {tr(lang, 'Nauka', 'Study')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteTest(t.id)}
-                          aria-label={tr(lang, 'Usuń sprawdzian', 'Remove exam')}
-                          title={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
-                          className="text-blue-500 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedHw.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-blue-400">
-                  {tr(lang, 'Prace domowe', 'Homework Due')}
-                </div>
-                {selectedHw.map((h) => (
-                  <div key={h.id} className="flex items-start justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="text-blue-200 font-medium">
-                        {h.subject}: {h.title}
-                      </div>
-                      {h.neededSupplies.length > 0 && (
-                        <div className="text-amber-300">
-                          {tr(lang, 'Materiały:', 'Supplies:')} {h.neededSupplies.join(', ')}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteHomework(h.id)}
-                      aria-label={tr(lang, 'Usuń pracę domową', 'Remove homework')}
-                      className="text-blue-500 hover:text-rose-400 shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {selectedSchedule.dayExemptions.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-cyan-300">
-                  {tr(lang, 'Zwolnienia', 'Exemptions')}
-                </div>
-                {selectedSchedule.dayExemptions.map((ex) => (
-                  <div key={ex.id} className="flex items-start justify-between gap-2 text-xs">
-                    <span className="text-blue-200">{ex.reason}</span>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteExemption(ex.id)}
-                      aria-label={tr(lang, 'Usuń zwolnienie', 'Remove exemption')}
-                      className="text-blue-500 hover:text-rose-400 shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {selectedSchedule.activeLessons.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-blue-300">
-                  {tr(
-                    lang,
-                    `Plan lekcji (${selectedSchedule.activeLessons.length})`,
-                    `Lessons (${selectedSchedule.activeLessons.length})`,
-                  )}
-                </div>
-                <div className="divide-y divide-blue-950/70">
-                  {selectedSchedule.activeLessons.map((lesson) => (
-                    <div
-                      key={lesson.id}
-                      className="py-1.5 flex items-baseline justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-baseline gap-2 min-w-0">
-                        <span className="font-mono text-[11px] tabular-nums text-blue-400 shrink-0">
-                          {lesson.startTime}
-                        </span>
-                        <span className="text-blue-200 font-medium truncate">{lesson.subject}</span>
-                      </div>
-                      {lesson.room && lesson.room !== 'TBA' && lesson.room !== '—' && (
-                        <span className="font-mono text-[10px] text-blue-500 shrink-0">
-                          {tr(lang, `s. ${lesson.room}`, `rm ${lesson.room}`)}
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Strictly Private Personal Routine Blocks & Free Time */}
-            <div className="space-y-2 pt-2 border-t border-blue-950/70">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                  <Lock className="h-3 w-3" />
-                  {tr(lang, 'Mój dzień (prywatne)', 'My Day (Private)')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => openRoutineWindow(selectedIsoDow, null)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:text-black hover:bg-cyan-400 bg-black border border-cyan-500/50 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  <Pencil className="h-3 w-3" />
-                  {tr(lang, 'Edytuj dni / tydzień', 'Edit Days / Week')}
-                </button>
-              </div>
-              {selectedPersonalBlocks.length > 0 ? (
-                <div className="divide-y divide-blue-950/60">
-                  {selectedPersonalBlocks.map((resolved) => (
-                    <button
-                      key={resolved.block.id}
-                      type="button"
-                      onClick={() => openRoutineWindow(selectedIsoDow, resolved.block.id)}
-                      title={tr(lang, 'Kliknij, aby edytować blok', 'Click to edit block')}
-                      className="w-full py-1.5 flex items-baseline justify-between gap-2 text-xs text-left hover:bg-blue-950/30 rounded px-1 -mx-1 transition-colors"
-                    >
-                      <span className="text-blue-200 font-medium truncate">
-                        {resolved.block.name}
-                      </span>
-                      <span className="font-mono text-[11px] tabular-nums text-cyan-300 shrink-0">
-                        {resolved.startTime}–{resolved.endTime}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[11px] text-blue-500">
-                  {allPersonalBlocks.length > 0
-                    ? tr(
-                        lang,
-                        'Brak aktywnych bloków w ten dzień. Kliknij „Edytuj dni / tydzień”, aby dodać lub zmienić.',
-                        'No active blocks on this day. Click “Edit Days / Week” to add or change blocks.',
-                      )
-                    : tr(
-                        lang,
-                        'Dodaj dojazd, obiad lub sen — tylko w Twoim prywatnym planie.',
-                        'Carve out transit, dinner, or sleep — private to your plan.',
-                      )}
-                </p>
-              )}
-              {(settings.freeTimeMinutes ?? 30) > 0 && (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 pt-0.5">
-                  <Clock className="h-3 w-3 shrink-0" />
-                  <span>
-                    {tr(
-                      lang,
-                      `Czas wolny między zadaniami a nauką: ${formatDurationMinutes(settings.freeTimeMinutes ?? 30, lang)}`,
-                      `Free time between homework & test prep: ${formatDurationMinutes(settings.freeTimeMinutes ?? 30, lang)}`,
-                    )}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {selectedDerived.length === 0 &&
-              selectedOneOffs.length === 0 &&
-              selectedStudySessions.length === 0 &&
-              selectedTests.length === 0 &&
-              selectedHw.length === 0 &&
-              selectedSchedule.dayExemptions.length === 0 &&
-              selectedSchedule.activeLessons.length === 0 && (
-                <p className="text-xs text-blue-400">
-                  {tr(
-                    lang,
-                    'Wolny dzień — brak lekcji i terminów.',
-                    'Free day — no classes or deadlines scheduled.',
-                  )}
-                </p>
-              )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onOpenDayInShorts(selectedDate)}
-            className="mt-3 w-full inline-flex items-center justify-between px-4 min-h-[44px] text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-xl transition-colors whitespace-nowrap shrink-0"
-          >
-            <span>
-              {tr(
-                lang,
-                `Otwórz ${formatWeekdayShort(selectedDate, lang)} w kanale dnia`,
-                `Open ${formatWeekdayShort(selectedDate, lang)} in Moment Feed`,
-              )}
-            </span>
-            <ArrowRight className="h-4 w-4 shrink-0" />
-          </button>
-        </section>
-      </div>
-
-      {/* Spacious 8-Tab Day-of-Week + Whole Week Personal Blocks Window */}
-      {routineWindowState.open && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-6"
-          onClick={() => setRoutineWindowState({ open: false })}
-        >
-          <div
-            className="w-full max-w-2xl max-h-[88dvh] flex flex-col bg-[#070B14] border border-blue-900 rounded-2xl overflow-hidden shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-blue-950 flex items-center justify-between gap-3 shrink-0">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-cyan-300 shrink-0" />
-                  <h2 className="text-sm sm:text-base font-bold text-blue-100 truncate">
-                    {tr(lang, 'Mój dzień — edytor bloków', 'My Day — Personal Blocks Editor')}
+              {exemptions.length > 0 && (
+                <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                    {tr(lang, `Zwolnienia (${exemptions.length})`, `Exemptions (${exemptions.length})`)}
                   </h2>
-                </div>
-                <p className="text-[11px] text-blue-400 mt-0.5">
-                  {tr(
-                    lang,
-                    '100% prywatne. Kliknij dzień tygodnia albo 8. zakładkę „Tydzień”, aby dodawać, edytować lub usuwać bloki.',
-                    '100% private. Pick a day of the week or the 8th “All Week” tab to add, edit, or remove blocks.',
-                  )}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRoutineWindowState({ open: false });
-                    onOpenRoutineEditor();
-                  }}
-                  className="text-[11px] font-medium text-blue-400 hover:text-blue-200 underline whitespace-nowrap hidden sm:inline"
-                >
-                  {tr(lang, 'Czas wolny', 'Free time')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRoutineWindowState({ open: false })}
-                  aria-label={tr(lang, 'Zamknij', 'Close')}
-                  className="p-1.5 text-blue-400 hover:text-blue-100 rounded-lg border border-blue-950 hover:border-blue-700"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-4 sm:p-5 space-y-4">
-              <StudyStartAnchorControl
-                settings={settings}
-                timetable={timetable}
-                exemptions={exemptions}
-                referenceDateYmd={selectedDate}
-                onUpdateSettings={onUpdateSettings}
-                compact
-              />
-
-              <PersonalBlocksManager
-                blocks={allPersonalBlocks}
-                timetable={timetable}
-                exemptions={exemptions}
-                referenceDateYmd={selectedDate}
-                lang={lang}
-                settings={settings}
-                homework={homework}
-                tests={tests}
-                initialScope={routineWindowState.initialScope}
-                initialEditBlockId={routineWindowState.initialEditBlockId}
-                onSaveBlocks={(next) => {
-                  const patch: Partial<UserSettings> = { personalTimeBlocks: next };
-                  if (
-                    settings.studyStartAnchor === 'after-block' &&
-                    settings.studyStartBlockId &&
-                    !next.some((b) => b.id === settings.studyStartBlockId)
-                  ) {
-                    patch.studyStartAnchor = 'fixed';
-                    patch.studyStartBlockId = undefined;
-                  }
-                  onUpdateSettings(patch);
-                }}
-              />
+                  <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {exemptions.map((ex) => (
+                      <div key={ex.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-800 dark:text-zinc-200">
+                          <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
+                            {formatShortDate(ex.date, lang)}
+                          </span>{' '}
+                          · {ex.reason}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExemption(ex.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           </div>
-        </div>
-      )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

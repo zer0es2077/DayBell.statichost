@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import {
   parseNaturalCommand,
   parsePastedLibrusContent,
 } from './server/aiService.ts';
+import { fetchLibrusSyncPayload } from './server/librusConnector.ts';
 import type { CommutePlace, LessonSlot, SchoolMessage, SchoolTest } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -34,6 +36,25 @@ const revokedTokenIds = new Set<string>();
 const pinAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
 const MAX_PIN_ATTEMPTS = 8;
 const PIN_WINDOW_MS = 15 * 60 * 1000;
+
+// Per-IP rate limiter for live Librus Synergia sync requests (protects against abuse & Librus throttling)
+const librusSyncByIp = new Map<string, { count: number; resetAt: number }>();
+const MAX_LIBRUS_SYNCS_PER_WINDOW = 6;
+const LIBRUS_SYNC_WINDOW_MS = 15 * 60 * 1000;
+
+function checkLibrusRateLimit(ip: string): { allowed: boolean; retryMinutes?: number } {
+  const now = Date.now();
+  const entry = librusSyncByIp.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    librusSyncByIp.set(ip, { count: 1, resetAt: now + LIBRUS_SYNC_WINDOW_MS });
+    return { allowed: true };
+  }
+  if (entry.count >= MAX_LIBRUS_SYNCS_PER_WINDOW) {
+    return { allowed: false, retryMinutes: Math.ceil((entry.resetAt - now) / 60000) };
+  }
+  entry.count += 1;
+  return { allowed: true };
+}
 
 function getEnvOwnerPin(): string | null {
   const raw = process.env.OWNER_AI_PIN;
@@ -289,6 +310,82 @@ async function startServer() {
       revokedTokenIds.add(verified.jti);
     }
     res.json({ unlocked: false });
+  });
+
+  // Librus live sync capability status (never exposes credentials or secrets)
+  app.get('/api/librus/status', (_req, res) => {
+    const envConfigured = Boolean(
+      process.env.LIBRUS_LOGIN?.trim() && process.env.LIBRUS_PASSWORD?.trim(),
+    );
+    const feedPath = path.resolve(__dirname, 'public', 'librus-sync.enc.json');
+    const distFeedPath = path.resolve(__dirname, 'dist', 'librus-sync.enc.json');
+    const feedExists = fs.existsSync(feedPath) || fs.existsSync(distFeedPath);
+    res.json({ available: true, envConfigured, feedExists });
+  });
+
+  // On-demand live Librus Synergia sync (uses Owner PIN + env creds, OR one-time per-request creds)
+  app.post('/api/librus/sync', async (req, res) => {
+    const ip = req.ip || 'unknown';
+    const rate = checkLibrusRateLimit(ip);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many Librus sync requests. Try again in ${rate.retryMinutes ?? 15} minutes.`,
+      });
+      return;
+    }
+
+    const body = req.body as {
+      useServerCredentials?: unknown;
+      login?: unknown;
+      password?: unknown;
+      today?: unknown;
+    };
+
+    const wantsServerCreds = body?.useServerCredentials === true;
+    const today = sanitizeDate(body?.today, new Date().toISOString().slice(0, 10));
+
+    let login = '';
+    let password = '';
+
+    if (wantsServerCreds) {
+      const token = extractBearerToken(req);
+      if (!verifyOwnerToken(token).valid) {
+        res.status(403).json({
+          error: 'Unlock Owner PIN to sync with server-stored Librus credentials.',
+          code: 'OWNER_PIN_REQUIRED',
+        });
+        return;
+      }
+      login = process.env.LIBRUS_LOGIN?.trim() ?? '';
+      password = process.env.LIBRUS_PASSWORD ?? '';
+      if (!login || !password) {
+        res.status(400).json({
+          error: 'LIBRUS_LOGIN and LIBRUS_PASSWORD are not set in server environment secrets.',
+        });
+        return;
+      }
+    } else {
+      login = typeof body?.login === 'string' ? body.login.trim() : '';
+      password = typeof body?.password === 'string' ? body.password : '';
+      if (!login || !password || login.length > 120 || password.length > 200) {
+        res.status(400).json({ error: 'Enter your Librus Synergia login and password.' });
+        return;
+      }
+    }
+
+    try {
+      const payload = await fetchLibrusSyncPayload({
+        login,
+        password,
+        source: 'server-live',
+        referenceDateYmd: today,
+      });
+      res.json({ payload });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to sync with Librus Synergia.';
+      const status = /rejected|session|CAPTCHA|login/i.test(message) ? 401 : 502;
+      res.status(status).json({ error: message });
+    }
   });
 
   // Protect ALL built-in AI endpoints behind Owner PIN auth

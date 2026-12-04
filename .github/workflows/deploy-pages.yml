@@ -2,7 +2,12 @@ name: Deploy DayBell to GitHub Pages
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'master']
+  schedule:
+    # Mon-Fri at ~06:30, ~14:30, ~19:30 CET (UTC+1)
+    - cron: '30 5 * * 1-5'
+    - cron: '30 13 * * 1-5'
+    - cron: '30 18 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +33,13 @@ jobs:
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+
+      - name: Sync Librus Synergia (Encrypted)
+        env:
+          LIBRUS_LOGIN: ${{ secrets.LIBRUS_LOGIN }}
+          LIBRUS_PASSWORD: ${{ secrets.LIBRUS_PASSWORD }}
+          DAYBELL_SYNC_PASSPHRASE: ${{ secrets.DAYBELL_SYNC_PASSPHRASE }}
+        run: npx tsx scripts/sync-librus.ts
 
       - name: Build static app
         run: npm run build

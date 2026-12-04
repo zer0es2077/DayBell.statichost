@@ -39,7 +39,6 @@ export function StudyStartAnchorControl({
   const lang: AppLanguage = settings.language || 'pl';
   const allBlocks = settings.personalTimeBlocks ?? [];
 
-  // Only allow anchoring study start after blocks that do NOT themselves depend on study start/end
   const eligibleBlocks = useMemo(
     () => allBlocks.filter((b) => !isBlockStudyAnchored(b, allBlocks)),
     [allBlocks],
@@ -90,33 +89,29 @@ export function StudyStartAnchorControl({
     <div
       className={
         compact
-          ? 'p-3.5 bg-black border border-blue-950 rounded-xl space-y-3'
-          : 'bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4'
+          ? 'p-4 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-3.5'
+          : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4'
       }
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-blue-950">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-zinc-800">
         <div className="flex items-start gap-2.5 min-w-0">
-          <BookOpen className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
+          <BookOpen className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-blue-200">
-              {tr(
-                lang,
-                'Po czym ma się zaczynać nauka i praca domowa?',
-                'When Should Studying & Homework Begin?',
-              )}
+            <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Kiedy zaczyna się nauka?', 'When Should Studying Begin?')}
             </h2>
             {!compact && (
-              <p className="text-xs text-blue-400 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 {tr(
                   lang,
-                  'Wybierz konkretny blok (np. po obiedzie lub powrocie do domu), koniec lekcji albo stałą godzinę.',
-                  'Start studying right after a chosen block (like dinner or transit home), after school ends, or at a fixed time.',
+                  'Wybierz blok (np. po obiedzie), koniec lekcji albo stałą godzinę.',
+                  'Start after a routine block (like dinner), after school ends, or at a fixed time.',
                 )}
               </p>
             )}
           </div>
         </div>
-        <div className="font-mono text-[11px] font-semibold text-cyan-300 px-2.5 py-1 bg-black border border-cyan-900/70 rounded-lg shrink-0">
+        <div className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
           {summaryBadge}
         </div>
       </div>
@@ -127,10 +122,10 @@ export function StudyStartAnchorControl({
           type="button"
           disabled={eligibleBlocks.length === 0}
           onClick={() => handleSelectAnchor('after-block')}
-          className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors text-center ${
+          className={`min-h-[42px] px-3 text-xs font-semibold rounded-xl border transition-colors text-center ${
             currentAnchor === 'after-block'
-              ? 'bg-cyan-400 text-black border-cyan-400'
-              : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600 disabled:opacity-35 disabled:cursor-not-allowed'
+              ? 'bg-blue-600 text-white border-blue-600'
+              : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed'
           }`}
         >
           {tr(lang, 'Po wybranym bloku', 'After a block')}
@@ -138,10 +133,10 @@ export function StudyStartAnchorControl({
         <button
           type="button"
           onClick={() => handleSelectAnchor('after-school-end')}
-          className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors text-center ${
+          className={`min-h-[42px] px-3 text-xs font-semibold rounded-xl border transition-colors text-center ${
             currentAnchor === 'after-school-end'
-              ? 'bg-cyan-400 text-black border-cyan-400'
-              : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
+              ? 'bg-blue-600 text-white border-blue-600'
+              : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
           }`}
         >
           {tr(lang, 'Po lekcjach', 'After school ends')}
@@ -149,24 +144,24 @@ export function StudyStartAnchorControl({
         <button
           type="button"
           onClick={() => handleSelectAnchor('fixed')}
-          className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors text-center ${
+          className={`min-h-[42px] px-3 text-xs font-semibold rounded-xl border transition-colors text-center ${
             currentAnchor === 'fixed'
-              ? 'bg-cyan-400 text-black border-cyan-400'
-              : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
+              ? 'bg-blue-600 text-white border-blue-600'
+              : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
           }`}
         >
           {tr(lang, 'Stała godzina', 'Fixed time')}
         </button>
       </div>
 
-      {/* Block Picker when 'after-block' is selected */}
+      {/* Block Picker */}
       {currentAnchor === 'after-block' && eligibleBlocks.length > 0 && (
         <div>
           <label
             htmlFor={compact ? 'study-anchor-block-compact' : 'study-anchor-block'}
-            className="block text-xs font-medium text-blue-300 mb-1"
+            className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5"
           >
-            {tr(lang, 'Zacznij naukę zaraz po bloku:', 'Start studying right after block:')}
+            {tr(lang, 'Zacznij naukę zaraz po bloku:', 'Start studying right after:')}
           </label>
           <select
             id={compact ? 'study-anchor-block-compact' : 'study-anchor-block'}
@@ -177,7 +172,7 @@ export function StudyStartAnchorControl({
                 studyStartBlockId: e.target.value,
               })
             }
-            className="w-full min-w-0 px-3 py-2 text-xs bg-black text-blue-100 border border-blue-900 rounded-lg focus:outline-none focus:border-cyan-400"
+            className="w-full min-h-[42px] px-3 text-xs bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
           >
             {eligibleBlocks.map((b) => (
               <option key={b.id} value={b.id}>
@@ -188,12 +183,12 @@ export function StudyStartAnchorControl({
         </div>
       )}
 
-      {/* Rest / Buffer Pills when anchored to a block or school end */}
+      {/* Rest / Buffer */}
       {currentAnchor !== 'fixed' && (
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-blue-300 flex items-center gap-1.5">
-            <Link2 className="h-3.5 w-3.5 text-cyan-300" />
-            {tr(lang, 'Przerwa przed rozpoczęciem nauki:', 'Rest / buffer before studying starts:')}
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-slate-600 dark:text-zinc-400 flex items-center gap-1.5">
+            <Link2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+            {tr(lang, 'Przerwa przed nauką:', 'Rest buffer before studying:')}
           </div>
           <div className="flex flex-wrap gap-1.5">
             {STUDY_OFFSET_PRESETS.map((mins) => (
@@ -201,10 +196,10 @@ export function StudyStartAnchorControl({
                 key={mins}
                 type="button"
                 onClick={() => onUpdateSettings({ studyStartOffsetMinutes: mins })}
-                className={`px-2.5 py-1.5 font-mono text-[11px] font-semibold rounded-lg border transition-colors ${
+                className={`px-3 min-h-[36px] font-mono text-xs font-semibold rounded-lg border transition-colors ${
                   offsetMinutes === mins
-                    ? 'bg-blue-500 text-black border-blue-500'
-                    : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300'
                 }`}
               >
                 {mins === 0 ? tr(lang, 'Od razu', 'Right away') : `+${mins}m`}
@@ -214,48 +209,39 @@ export function StudyStartAnchorControl({
         </div>
       )}
 
-      {/* Fixed Time or Fallback Time Input */}
+      {/* Time Input */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <label
           htmlFor={compact ? 'study-fallback-time-compact' : 'study-fallback-time'}
-          className="text-xs text-blue-400"
+          className="text-xs text-slate-600 dark:text-zinc-400"
         >
           {currentAnchor === 'fixed'
             ? tr(lang, 'Godzina rozpoczęcia nauki:', 'Study start time:')
-            : tr(
-                lang,
-                'Godzina zapasowa (gdy brak tego bloku / lekcji):',
-                'Fallback time (when no classes / block that day):',
-              )}
+            : tr(lang, 'Godzina zapasowa (gdy brak bloku):', 'Fallback time (no classes/block):')}
         </label>
         <input
           id={compact ? 'study-fallback-time-compact' : 'study-fallback-time'}
           type="time"
           value={settings.studyStartTime || '17:00'}
           onChange={(e) => onUpdateSettings({ studyStartTime: e.target.value })}
-          className="w-32 px-3 py-1.5 text-xs font-mono bg-black text-blue-200 border border-blue-900 rounded-lg focus:outline-none focus:border-cyan-400"
+          className="w-32 min-h-[40px] px-3 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
         />
       </div>
 
-      {/* Live Mon–Fri Resolved Preview */}
+      {/* Mon–Fri Preview */}
       {currentAnchor !== 'fixed' && (
-        <div className="p-2.5 bg-black/80 border border-cyan-950/90 rounded-xl space-y-1.5">
-          <div className="text-[11px] font-semibold text-cyan-300">
-            {tr(lang, 'Start nauki w tym tygodniu:', 'Study starts this week:')}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {weeklyPreview.map((item) => (
-              <span
-                key={item.date}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-[#070B14] border border-blue-950 rounded text-blue-200 tabular-nums"
-              >
-                <span className="text-blue-400">{formatWeekdayShort(item.date, lang)}</span>
-                <span className={item.usedFallback ? 'text-blue-400' : 'text-emerald-300'}>
-                  {item.startTime}
-                </span>
+        <div className="pt-2.5 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums">
+          <span className="font-sans text-slate-500 dark:text-zinc-400">
+            {tr(lang, 'Ten tydzień:', 'This week:')}
+          </span>
+          {weeklyPreview.map((item) => (
+            <span key={item.date} className="text-slate-700 dark:text-zinc-300">
+              <span className="text-slate-400 dark:text-zinc-500">{formatWeekdayShort(item.date, lang)} </span>
+              <span className={item.usedFallback ? 'text-slate-500 dark:text-zinc-400' : 'text-emerald-600 dark:text-emerald-400 font-semibold'}>
+                {item.startTime}
               </span>
-            ))}
-          </div>
+            </span>
+          ))}
         </div>
       )}
     </div>

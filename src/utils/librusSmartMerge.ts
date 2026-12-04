@@ -1,0 +1,394 @@
+import type {
+  AppLanguage,
+  HomeworkItem,
+  LessonSlot,
+  LibrusSyncDiffSummary,
+  LibrusSyncPayload,
+  LibrusSyncScope,
+  LibrusWorkspaceData,
+  ScheduleExemption,
+  SchoolMessage,
+  SchoolTest,
+} from '../types';
+import { tr } from './i18n';
+
+function norm(s: string | undefined): string {
+  return (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function lessonCompositeKey(l: Pick<LessonSlot, 'dayOfWeek' | 'startTime' | 'subject'>): string {
+  return `${l.dayOfWeek}|${l.startTime.trim()}|${norm(l.subject)}`;
+}
+
+function testCompositeKey(t: Pick<SchoolTest, 'date' | 'subject' | 'title'>): string {
+  return `${t.date.trim()}|${norm(t.subject)}|${norm(t.title).slice(0, 60)}`;
+}
+
+function hwCompositeKey(h: Pick<HomeworkItem, 'dueDate' | 'subject' | 'title'>): string {
+  return `${h.dueDate.trim()}|${norm(h.subject)}|${norm(h.title).slice(0, 60)}`;
+}
+
+function msgCompositeKey(m: Pick<SchoolMessage, 'date' | 'title'>): string {
+  return `${m.date.slice(0, 10)}|${norm(m.title).slice(0, 70)}`;
+}
+
+function exemptionCompositeKey(e: Pick<ScheduleExemption, 'date' | 'kind' | 'subject'>): string {
+  return `${e.date.trim()}|${e.kind}|${norm(e.subject)}`;
+}
+
+function isLibrusManagedId(id: string | undefined, externalId: string | undefined): boolean {
+  return Boolean(
+    (externalId && externalId.startsWith('librus-')) || (id && id.startsWith('librus-')),
+  );
+}
+
+export interface SmartMergeResult {
+  workspace: LibrusWorkspaceData;
+  diff: LibrusSyncDiffSummary;
+  newlyCancelledLessons: LessonSlot[];
+  syncedLessonsForKits: LessonSlot[];
+}
+
+/**
+ * Idempotent, non-destructive Smart-Merge engine for Librus Synergia sync payloads.
+ * - Matches records by stable externalId or composite key so repeated syncs never duplicate items.
+ * - Strictly preserves completed checkmarks, shared exam notes, personal smart rules,
+ *   commute places, one-off tasks, and manually created lessons/exemptions.
+ */
+export function smartMergeLibrusSync(params: {
+  currentWorkspace: LibrusWorkspaceData | null;
+  payload: LibrusSyncPayload;
+  scope: LibrusSyncScope;
+  defaultWeekStart: string;
+  lang: AppLanguage;
+}): SmartMergeResult {
+  const { payload, scope, defaultWeekStart, lang } = params;
+
+  const base: LibrusWorkspaceData = params.currentWorkspace
+    ? { ...params.currentWorkspace }
+    : {
+        studentName: payload.studentName || tr(lang, 'Moje biurko szkolne', 'My School Desk'),
+        schoolClass: payload.schoolClass || 'Librus Synergia',
+        accountMode: 'local',
+        lastUpdatedAt: payload.syncedAt,
+        weekStart: payload.weekStart || defaultWeekStart,
+        timetable: [],
+        tests: [],
+        messages: [],
+        homework: [],
+        commutePlaces: [
+          {
+            id: 'place-default-shop',
+            name: tr(lang, 'Galeria / Sklep', 'Shopping Centre'),
+            daysOfWeek: [1, 3, 4],
+            when: 'after-school',
+          },
+        ],
+        smartRules: [],
+        oneOffTasks: [],
+        exemptions: [],
+      };
+
+  // Switch out of sample workspace mode automatically once real Librus data arrives
+  const replacingSample = base.accountMode === 'sample';
+  let nextTimetable = replacingSample ? [] : [...base.timetable];
+  let nextExemptions = replacingSample ? [] : [...base.exemptions];
+  let nextTests = replacingSample ? [] : [...base.tests];
+  let nextHomework = replacingSample ? [] : [...base.homework];
+  let nextMessages = replacingSample ? [] : [...base.messages];
+
+  let addedLessons = 0;
+  let updatedLessons = 0;
+  let cancelledLessons = 0;
+  let addedTests = 0;
+  let addedHomework = 0;
+  let addedMessages = 0;
+  const newlyCancelledLessons: LessonSlot[] = [];
+
+  // 1. Timetable & Cancellations / Substitutions
+  if (scope.timetable && payload.lessons.length > 0) {
+    const existingByExt = new Map<string, LessonSlot>();
+    const existingByKey = new Map<string, LessonSlot>();
+    for (const l of nextTimetable) {
+      if (l.externalId) existingByExt.set(l.externalId, l);
+      existingByKey.set(lessonCompositeKey(l), l);
+    }
+
+    const incomingDays = new Set(payload.lessons.map((l) => l.dayOfWeek));
+    const incomingSlotKeys = new Set<string>();
+    const incomingMerged: LessonSlot[] = [];
+
+    for (const incoming of payload.lessons) {
+      const key = lessonCompositeKey(incoming);
+      incomingSlotKeys.add(key);
+      const prev =
+        (incoming.externalId ? existingByExt.get(incoming.externalId) : undefined) ??
+        existingByKey.get(key);
+
+      if (!prev) {
+        addedLessons += 1;
+        if (incoming.isCancelled) {
+          cancelledLessons += 1;
+          newlyCancelledLessons.push(incoming);
+        }
+        incomingMerged.push(incoming);
+      } else {
+        const changed =
+          prev.room !== incoming.room ||
+          prev.teacher !== incoming.teacher ||
+          Boolean(prev.isCancelled) !== Boolean(incoming.isCancelled) ||
+          Boolean(prev.isSubstitution) !== Boolean(incoming.isSubstitution) ||
+          prev.endTime !== incoming.endTime ||
+          prev.note !== incoming.note;
+
+        if (changed) {
+          updatedLessons += 1;
+        }
+        if (incoming.isCancelled && !prev.isCancelled) {
+          cancelledLessons += 1;
+          newlyCancelledLessons.push(incoming);
+        }
+        incomingMerged.push({
+          ...prev,
+          ...incoming,
+          id: prev.id,
+          externalId: incoming.externalId || prev.externalId,
+        });
+      }
+    }
+
+    // Preserve manual lessons (non-Librus) and lessons from days not present in this sync batch
+    const preservedLessons = nextTimetable.filter((existing) => {
+      if (!incomingDays.has(existing.dayOfWeek)) return true;
+      if (isLibrusManagedId(existing.id, existing.externalId)) return false;
+      return !incomingSlotKeys.has(lessonCompositeKey(existing));
+    });
+
+    nextTimetable = [...preservedLessons, ...incomingMerged].sort((a, b) => {
+      if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+      return a.startTime.localeCompare(b.startTime);
+    });
+
+    // Upsert Librus cancellation exemptions while keeping 100% of manual exemptions
+    const manualExemptions = nextExemptions.filter(
+      (ex) => !isLibrusManagedId(ex.id, ex.externalId),
+    );
+    const existingLibrusExMap = new Map<string, ScheduleExemption>();
+    for (const ex of nextExemptions) {
+      if (isLibrusManagedId(ex.id, ex.externalId)) {
+        existingLibrusExMap.set(ex.externalId || exemptionCompositeKey(ex), ex);
+      }
+    }
+
+    const syncedExemptions: ScheduleExemption[] = [];
+    for (const incomingEx of payload.exemptions ?? []) {
+      const exKey = incomingEx.externalId || exemptionCompositeKey(incomingEx);
+      const prevEx = existingLibrusExMap.get(exKey);
+      syncedExemptions.push(prevEx ? { ...prevEx, ...incomingEx, id: prevEx.id } : incomingEx);
+    }
+
+    nextExemptions = [...manualExemptions, ...syncedExemptions];
+  }
+
+  // 2. Upcoming Tests & Quizzes (strictly preserves sharedNotes!)
+  if (scope.tests && payload.tests.length > 0) {
+    const byExt = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    nextTests.forEach((t, idx) => {
+      if (t.externalId) byExt.set(t.externalId, idx);
+      byKey.set(testCompositeKey(t), idx);
+    });
+
+    for (const incoming of payload.tests) {
+      const idx =
+        (incoming.externalId !== undefined ? byExt.get(incoming.externalId) : undefined) ??
+        byKey.get(testCompositeKey(incoming));
+
+      if (idx === undefined) {
+        addedTests += 1;
+        nextTests.push(incoming);
+        const newIdx = nextTests.length - 1;
+        if (incoming.externalId) byExt.set(incoming.externalId, newIdx);
+        byKey.set(testCompositeKey(incoming), newIdx);
+      } else {
+        const existing = nextTests[idx];
+        nextTests[idx] = {
+          ...existing,
+          ...incoming,
+          id: existing.id,
+          externalId: incoming.externalId || existing.externalId,
+          sharedNotes: existing.sharedNotes,
+        };
+      }
+    }
+    nextTests.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  // 3. Homework (strictly preserves user `completed` checkmarks & custom neededSupplies!)
+  if (scope.homework && payload.homework.length > 0) {
+    const byExt = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    nextHomework.forEach((h, idx) => {
+      if (h.externalId) byExt.set(h.externalId, idx);
+      byKey.set(hwCompositeKey(h), idx);
+    });
+
+    for (const incoming of payload.homework) {
+      const idx =
+        (incoming.externalId !== undefined ? byExt.get(incoming.externalId) : undefined) ??
+        byKey.get(hwCompositeKey(incoming));
+
+      if (idx === undefined) {
+        addedHomework += 1;
+        nextHomework.unshift(incoming);
+        // Rebuild indices cleanly on unshift
+        byExt.clear();
+        byKey.clear();
+        nextHomework.forEach((h, i) => {
+          if (h.externalId) byExt.set(h.externalId, i);
+          byKey.set(hwCompositeKey(h), i);
+        });
+      } else {
+        const existing = nextHomework[idx];
+        const mergedSupplies = Array.from(
+          new Set([...(existing.neededSupplies ?? []), ...(incoming.neededSupplies ?? [])]),
+        );
+        nextHomework[idx] = {
+          ...existing,
+          ...incoming,
+          id: existing.id,
+          externalId: incoming.externalId || existing.externalId,
+          completed: existing.completed,
+          neededSupplies: mergedSupplies,
+        };
+      }
+    }
+  }
+
+  // 4. Messages & School Announcements (preserves unread state for already-seen items)
+  if (scope.messages && payload.messages.length > 0) {
+    const byExt = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    nextMessages.forEach((m, idx) => {
+      if (m.externalId) byExt.set(m.externalId, idx);
+      byKey.set(msgCompositeKey(m), idx);
+    });
+
+    const freshMessages: SchoolMessage[] = [];
+    for (const incoming of payload.messages) {
+      const idx =
+        (incoming.externalId !== undefined ? byExt.get(incoming.externalId) : undefined) ??
+        byKey.get(msgCompositeKey(incoming));
+
+      if (idx === undefined) {
+        addedMessages += 1;
+        freshMessages.push(incoming);
+      } else {
+        const existing = nextMessages[idx];
+        nextMessages[idx] = {
+          ...existing,
+          ...incoming,
+          id: existing.id,
+          externalId: incoming.externalId || existing.externalId,
+          unread: existing.unread,
+        };
+      }
+    }
+    if (freshMessages.length > 0) {
+      nextMessages = [...freshMessages, ...nextMessages].slice(0, 60);
+    }
+  }
+
+  const totalChanges =
+    addedLessons +
+    updatedLessons +
+    cancelledLessons +
+    addedTests +
+    addedHomework +
+    addedMessages;
+
+  const updatedWorkspace: LibrusWorkspaceData = {
+    ...base,
+    accountMode: 'local',
+    studentName: payload.studentName || base.studentName,
+    schoolClass: payload.schoolClass || base.schoolClass,
+    weekStart: payload.weekStart || base.weekStart,
+    lastUpdatedAt: payload.syncedAt || new Date().toISOString(),
+    timetable: nextTimetable,
+    exemptions: nextExemptions,
+    tests: nextTests,
+    homework: nextHomework,
+    messages: nextMessages,
+  };
+
+  return {
+    workspace: updatedWorkspace,
+    diff: {
+      syncedAt: payload.syncedAt,
+      source: payload.source,
+      addedLessons,
+      updatedLessons,
+      cancelledLessons,
+      addedTests,
+      addedHomework,
+      addedMessages,
+      totalChanges,
+    },
+    newlyCancelledLessons,
+    syncedLessonsForKits: scope.timetable ? payload.lessons : [],
+  };
+}
+
+export function formatSyncDiffSummary(diff: LibrusSyncDiffSummary, lang: AppLanguage): string {
+  const parts: string[] = [];
+  if (diff.cancelledLessons > 0) {
+    parts.push(
+      tr(
+        lang,
+        `${diff.cancelledLessons} odwołan${diff.cancelledLessons === 1 ? 'a lekcja' : 'e lekcje'}`,
+        `${diff.cancelledLessons} cancelled class${diff.cancelledLessons === 1 ? '' : 'es'}`,
+      ),
+    );
+  }
+  if (diff.addedTests > 0) {
+    parts.push(
+      tr(
+        lang,
+        `+${diff.addedTests} sprawdzian${diff.addedTests === 1 ? '' : 'y'}`,
+        `+${diff.addedTests} exam${diff.addedTests === 1 ? '' : 's'}`,
+      ),
+    );
+  }
+  if (diff.addedHomework > 0) {
+    parts.push(
+      tr(
+        lang,
+        `+${diff.addedHomework} zadani${diff.addedHomework === 1 ? 'e' : 'a'}`,
+        `+${diff.addedHomework} homework`,
+      ),
+    );
+  }
+  if (diff.addedLessons > 0 || diff.updatedLessons > 0) {
+    const count = diff.addedLessons + diff.updatedLessons;
+    parts.push(
+      tr(
+        lang,
+        `${count} zmian${count === 1 ? 'a' : ''} w planie`,
+        `${count} schedule update${count === 1 ? '' : 's'}`,
+      ),
+    );
+  }
+  if (diff.addedMessages > 0) {
+    parts.push(
+      tr(
+        lang,
+        `+${diff.addedMessages} ogłosze${diff.addedMessages === 1 ? 'nie' : 'nia'}`,
+        `+${diff.addedMessages} notice${diff.addedMessages === 1 ? '' : 's'}`,
+      ),
+    );
+  }
+  if (parts.length === 0) {
+    return tr(lang, 'Plan jest w pełni aktualny', 'Everything is already up to date');
+  }
+  return parts.join(', ');
+}

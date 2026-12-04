@@ -108,9 +108,9 @@ export function QuickCaptureBar({
               setDraft(null);
               setError(null);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 rounded-xl transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl transition-colors whitespace-nowrap"
           >
-            <Sparkles className="h-3.5 w-3.5 text-blue-400" />
+            <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
             {useOwnerAi
               ? tr(lang, 'Kreator krok po kroku', 'Step-by-Step Form')
               : tr(lang, 'Notatka AI właściciela', 'Owner AI Note')}
@@ -140,12 +140,12 @@ export function QuickCaptureBar({
                 'np. „Zgubiłem worek na WF, znajdź go w szkole przed następnym WF”',
                 'e.g. "I LOST MY PE BAG, find it at school before PE"',
               )}
-              className="flex-1 min-h-[48px] px-4 py-3 text-sm bg-black text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-xl focus:outline-none focus:border-blue-400"
+              className="flex-1 min-h-[48px] px-4 py-3 text-sm bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
             />
             <button
               type="submit"
               disabled={loading || text.trim().length < 4}
-              className="inline-flex items-center justify-center gap-2 px-5 min-h-[48px] text-xs sm:text-sm font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-5 min-h-[48px] text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
             >
               {loading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -159,21 +159,23 @@ export function QuickCaptureBar({
           </form>
 
           {error && (
-            <div className="px-4 py-3 text-xs text-rose-300 bg-rose-950/40 border border-rose-900 rounded-xl">
+            <div className="px-4 py-3 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl">
               {error}
             </div>
           )}
 
           {draft && (
-            <div className="p-4 bg-black border border-blue-900 rounded-2xl flex items-center justify-between gap-3">
+            <div className="p-4 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-sm font-semibold text-blue-200">{draft.explanation}</div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                  {draft.explanation}
+                </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setDraft(null)}
-                  className="p-2 text-blue-400 hover:text-blue-200"
+                  className="p-2 text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-100"
                   aria-label={tr(lang, 'Odrzuć', 'Discard')}
                 >
                   <X className="h-4 w-4" />
@@ -185,7 +187,7 @@ export function QuickCaptureBar({
                     setDraft(null);
                     setText('');
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-xl"
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[44px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl"
                 >
                   <Check className="h-4 w-4" />
                   {tr(lang, 'Zatwierdź', 'Confirm')}

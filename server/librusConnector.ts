@@ -1,0 +1,841 @@
+import * as cheerio from 'cheerio';
+import type {
+  DayOfWeek,
+  HomeworkItem,
+  LessonSlot,
+  LibrusSyncPayload,
+  ScheduleExemption,
+  SchoolMessage,
+  SchoolTest,
+} from '../src/types.ts';
+
+// Strict SSRF allowlist: outbound requests may ONLY contact official Librus Synergia hosts over HTTPS
+const ALLOWED_LIBRUS_HOSTS = new Set([
+  'synergia.librus.pl',
+  'api.librus.pl',
+  'konto.librus.pl',
+]);
+
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const LESSON_TIME_FALLBACKS: Record<number, { start: string; end: string }> = {
+  0: { start: '07:10', end: '07:55' },
+  1: { start: '08:00', end: '08:45' },
+  2: { start: '08:55', end: '09:40' },
+  3: { start: '09:50', end: '10:35' },
+  4: { start: '10:45', end: '11:30' },
+  5: { start: '11:50', end: '12:35' },
+  6: { start: '12:45', end: '13:30' },
+  7: { start: '13:40', end: '14:25' },
+  8: { start: '14:35', end: '15:20' },
+  9: { start: '15:30', end: '16:15' },
+  10: { start: '16:25', end: '17:10' },
+};
+
+const SUPPLY_KEYWORDS: Array<{ regex: RegExp; label: string }> = [
+  { regex: /\bfarb(?:y|ki|ami|ek)\b/i, label: 'Farby' },
+  { regex: /\bpędz(?:el|le|elki)\b/i, label: 'Pędzle' },
+  { regex: /\bblok\s+techniczny\b/i, label: 'Blok techniczny' },
+  { regex: /\bblok\s+rysunkowy\b/i, label: 'Blok rysunkowy' },
+  { regex: /\bblok\b/i, label: 'Blok rysunkowy' },
+  { regex: /\bkredk(?:i|ami)\b/i, label: 'Kredki' },
+  { regex: /\bplastelin(?:a|ę|y)\b/i, label: 'Plastelina' },
+  { regex: /\bbibuł(?:a|ę|y)\b/i, label: 'Bibuła' },
+  { regex: /\bklej\b/i, label: 'Klej' },
+  { regex: /\bnożyczk(?:i|ami)\b/i, label: 'Nożyczki' },
+  { regex: /\bcyrk(?:iel|la)\b/i, label: 'Cyrkiel' },
+  { regex: /\bkątomierz\b/i, label: 'Kątomierz' },
+  { regex: /\blinijk(?:a|ę)\b/i, label: 'Linijka' },
+  { regex: /\bekierk(?:a|ę)\b/i, label: 'Ekierka' },
+  { regex: /\bkalkulator\b/i, label: 'Kalkulator' },
+  { regex: /\batlas\b/i, label: 'Atlas' },
+  { regex: /\bstrój\s+(?:sportowy|na\s+wf|gimnastyczny)\b/i, label: 'Strój na WF' },
+  { regex: /\bbuty\s+(?:zmienne|sportowe|halowe)\b/i, label: 'Buty sportowe' },
+  { regex: /\bćwiczeni(?:a|ówka)\b/i, label: 'Zeszyt ćwiczeń' },
+  { regex: /\blektur(?:a|ę)\b/i, label: 'Lektura' },
+  { regex: /\bsłownik\b/i, label: 'Słownik' },
+  { regex: /\bpendrive\b/i, label: 'Pendrive' },
+];
+
+function assertAllowedLibrusUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' || !ALLOWED_LIBRUS_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Blocked non-Librus outbound request host: ${parsed.hostname}`);
+  }
+  return parsed;
+}
+
+class ScopedCookieJar {
+  private readonly cookies = new Map<string, { value: string; domain: string }>();
+
+  ingestFromResponse(url: URL, res: Response): void {
+    const headerList: string[] = [];
+    const headersObj = res.headers as Headers & { getSetCookie?: () => string[] };
+    if (typeof headersObj.getSetCookie === 'function') {
+      headerList.push(...headersObj.getSetCookie());
+    } else {
+      const single = res.headers.get('set-cookie');
+      if (single) headerList.push(single);
+    }
+
+    for (const raw of headerList) {
+      const segments = raw.split(';').map((s) => s.trim());
+      if (segments.length === 0) continue;
+      const eqIdx = segments[0].indexOf('=');
+      if (eqIdx <= 0) continue;
+      const name = segments[0].slice(0, eqIdx).trim();
+      const value = segments[0].slice(eqIdx + 1).trim();
+      let domain = url.hostname.toLowerCase();
+      let deleted = false;
+
+      for (let i = 1; i < segments.length; i++) {
+        const lower = segments[i].toLowerCase();
+        if (lower.startsWith('domain=')) {
+          domain = segments[i].slice(7).trim().replace(/^\./, '').toLowerCase();
+        } else if (lower === 'max-age=0' || lower.startsWith('max-age=-')) {
+          deleted = true;
+        }
+      }
+
+      const key = `${domain}|${name}`;
+      if (deleted || value === 'deleted') {
+        this.cookies.delete(key);
+      } else {
+        this.cookies.set(key, { value, domain });
+      }
+    }
+  }
+
+  getCookieHeader(url: URL): string {
+    const host = url.hostname.toLowerCase();
+    const pairs = new Map<string, string>();
+    for (const [key, entry] of this.cookies.entries()) {
+      const sep = key.indexOf('|');
+      const name = key.slice(sep + 1);
+      if (host === entry.domain || host.endsWith(`.${entry.domain}`)) {
+        pairs.set(name, entry.value);
+      }
+    }
+    return Array.from(pairs.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  }
+}
+
+async function librusFetch(
+  jar: ScopedCookieJar,
+  urlStr: string,
+  init: RequestInit = {},
+  maxRedirects = 10,
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = assertAllowedLibrusUrl(urlStr).toString();
+  let currentInit: RequestInit = { ...init };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const parsed = assertAllowedLibrusUrl(currentUrl);
+    const headers = new Headers(currentInit.headers);
+    if (!headers.has('User-Agent')) headers.set('User-Agent', DEFAULT_USER_AGENT);
+    if (!headers.has('Accept-Language')) headers.set('Accept-Language', 'pl-PL,pl;q=0.9,en;q=0.7');
+    const cookieHeader = jar.getCookieHeader(parsed);
+    if (cookieHeader) headers.set('Cookie', cookieHeader);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20_000);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        ...currentInit,
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    jar.ingestFromResponse(parsed, res);
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        return { response: res, finalUrl: currentUrl };
+      }
+      const nextUrl = new URL(location, parsed);
+      assertAllowedLibrusUrl(nextUrl.toString());
+      currentUrl = nextUrl.toString();
+      // Convert POST redirect (301/302/303) to GET per HTTP spec
+      if (res.status === 301 || res.status === 302 || res.status === 303) {
+        currentInit = { method: 'GET', headers: { Referer: parsed.toString() } };
+      }
+      continue;
+    }
+
+    return { response: res, finalUrl: currentUrl };
+  }
+
+  throw new Error('Too many redirects while connecting to Librus Synergia.');
+}
+
+function slug(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+function stripHtmlToPlainText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes('<') && !trimmed.includes('&')) {
+    return trimmed.replace(/\s+/g, ' ').trim();
+  }
+  const $ = cheerio.load(`<div>${trimmed}</div>`);
+  return $.text().replace(/\s+/g, ' ').trim();
+}
+
+function formatYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function addDaysYmd(ymd: string, delta: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + delta);
+  return formatYmd(dt);
+}
+
+function getMondayForYmd(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  const day = dt.getDay(); // 0=Sun..6=Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  dt.setDate(dt.getDate() + diff);
+  return formatYmd(dt);
+}
+
+function getWeekdayFromYmd(ymd: string): DayOfWeek | null {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  const day = new Date(y, m - 1, d).getDay();
+  if (day >= 1 && day <= 5) return day as DayOfWeek;
+  return null;
+}
+
+function extractSuppliesFromText(text: string): string[] {
+  const found: string[] = [];
+  for (const rule of SUPPLY_KEYWORDS) {
+    if (rule.regex.test(text) && !found.includes(rule.label)) {
+      found.push(rule.label);
+    }
+  }
+  return found;
+}
+
+function isTestCategory(categoryName: string, content: string): boolean {
+  const combined = `${categoryName} ${content}`.toLowerCase();
+  return /\b(sprawdzian|kartk[oó]wk|praca\s+klasowa|test|quiz|kolokwium|odpowied[zź]|egzamin|zaliczenie|diagnoz|dyktando)\b/i.test(
+    combined,
+  );
+}
+
+function normalizeTime(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const match = /(\d{1,2}):(\d{2})/.exec(raw.trim());
+  if (!match) return fallback;
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+async function fetchGatewayJson<T>(jar: ScopedCookieJar, endpoint: string): Promise<T | null> {
+  const url = `https://synergia.librus.pl/gateway/api/2.0/${endpoint.replace(/^\/+/, '')}`;
+  const { response } = await librusFetch(jar, url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
+  if (!response.ok) return null;
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function authenticateLibrusSynergia(
+  jar: ScopedCookieJar,
+  login: string,
+  password: string,
+): Promise<void> {
+  const authUrl =
+    'https://api.librus.pl/OAuth/Authorization?client_id=46&response_type=code&scope=mydata';
+
+  // Step 1: Prime session cookies on api.librus.pl
+  await librusFetch(jar, authUrl, { method: 'GET' });
+
+  // Step 2: Submit Synergia credentials
+  const formBody = new URLSearchParams({
+    action: 'login',
+    login: login.trim(),
+    pass: password,
+  }).toString();
+
+  const { response: loginRes } = await librusFetch(
+    jar,
+    'https://api.librus.pl/OAuth/Authorization?client_id=46',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        Accept: 'application/json, text/html;q=0.9',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: authUrl,
+      },
+      body: formBody,
+    },
+  );
+
+  const loginText = await loginRes.text();
+  let goToUrl = 'https://api.librus.pl/OAuth/Authorization/2FA?client_id=46';
+
+  try {
+    const parsed = JSON.parse(loginText) as {
+      status?: string;
+      goTo?: string;
+      errors?: Array<{ message?: string } | string>;
+    };
+    if (parsed.status === 'error' || (Array.isArray(parsed.errors) && parsed.errors.length > 0)) {
+      const firstErr = parsed.errors?.[0];
+      const msg =
+        typeof firstErr === 'string'
+          ? firstErr
+          : firstErr?.message || 'Invalid Librus Synergia login or password.';
+      throw new Error(`Librus login rejected: ${msg}`);
+    }
+    if (typeof parsed.goTo === 'string' && parsed.goTo.trim()) {
+      goToUrl = new URL(parsed.goTo, 'https://api.librus.pl').toString();
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Librus login rejected:')) {
+      throw err;
+    }
+    // Check for HTML CAPTCHA or error messages
+    if (/captcha|recaptcha/i.test(loginText)) {
+      throw new Error(
+        'Librus requested CAPTCHA verification. Use the 1-Tap Bookmarklet in Settings > Librus Auto-Sync.',
+      );
+    }
+  }
+
+  // Step 3: Complete OAuth 2FA/grant redirect into synergia.librus.pl session
+  await librusFetch(jar, goToUrl, { method: 'GET' });
+  await librusFetch(jar, 'https://synergia.librus.pl/uczen/index', { method: 'GET' });
+
+  // Step 4: Verify authenticated Gateway API 2.0 session
+  const me = await fetchGatewayJson<{ Me?: unknown }>(jar, 'Me');
+  if (!me || !me.Me) {
+    throw new Error(
+      'Could not establish a Librus Synergia session. Double-check your Synergia login/password (not Konto Librus email) or use the 1-Tap Bookmarklet if your school uses SSO.',
+    );
+  }
+}
+
+interface GatewayTimetableEntry {
+  LessonNo?: number | string;
+  HourFrom?: string;
+  HourTo?: string;
+  Subject?: { Id?: number | string; Name?: string; Short?: string };
+  Teacher?: { Id?: number | string; FirstName?: string; LastName?: string };
+  Classroom?: { Id?: number | string; Symbol?: string; Name?: string };
+  IsCanceled?: boolean;
+  IsSubstitutionClass?: boolean;
+  SubstitutionNote?: string;
+  OrgSubject?: { Name?: string };
+  OrgTeacher?: { FirstName?: string; LastName?: string };
+}
+
+function parseGatewayTimetableWeek(
+  rawTimetable: Record<string, unknown> | undefined,
+  subjectMap: Map<string, string>,
+  teacherMap: Map<string, string>,
+  classroomMap: Map<string, string>,
+): { lessons: LessonSlot[]; exemptions: ScheduleExemption[] } {
+  const lessons: LessonSlot[] = [];
+  const exemptions: ScheduleExemption[] = [];
+  if (!rawTimetable || typeof rawTimetable !== 'object') return { lessons, exemptions };
+
+  for (const [dateStr, daySlotsRaw] of Object.entries(rawTimetable)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+    const dayOfWeek = getWeekdayFromYmd(dateStr);
+    if (!dayOfWeek) continue;
+
+    const slotBuckets: Array<{ lessonNo: number; items: GatewayTimetableEntry[] }> = [];
+    if (Array.isArray(daySlotsRaw)) {
+      daySlotsRaw.forEach((slotVal, idx) => {
+        if (Array.isArray(slotVal) && slotVal.length > 0) {
+          slotBuckets.push({ lessonNo: idx, items: slotVal as GatewayTimetableEntry[] });
+        }
+      });
+    } else if (daySlotsRaw && typeof daySlotsRaw === 'object') {
+      for (const [slotKey, slotVal] of Object.entries(daySlotsRaw as Record<string, unknown>)) {
+        const lessonNo = Number(slotKey);
+        if (Array.isArray(slotVal) && slotVal.length > 0) {
+          slotBuckets.push({
+            lessonNo: Number.isFinite(lessonNo) ? lessonNo : 1,
+            items: slotVal as GatewayTimetableEntry[],
+          });
+        }
+      }
+    }
+
+    for (const bucket of slotBuckets) {
+      for (const entry of bucket.items) {
+        if (!entry || typeof entry !== 'object') continue;
+        const lessonNumber = Number(entry.LessonNo ?? bucket.lessonNo);
+        const safeNo = Number.isFinite(lessonNumber) ? lessonNumber : 1;
+        const fallbackTime = LESSON_TIME_FALLBACKS[safeNo] ?? { start: '08:00', end: '08:45' };
+
+        const subjectId = entry.Subject?.Id !== undefined ? String(entry.Subject.Id) : '';
+        const subject = stripHtmlToPlainText(
+          entry.Subject?.Name || subjectMap.get(subjectId) || entry.Subject?.Short || '',
+        );
+        if (!subject) continue;
+
+        const teacherId = entry.Teacher?.Id !== undefined ? String(entry.Teacher.Id) : '';
+        const teacherNameFromObj = [entry.Teacher?.FirstName, entry.Teacher?.LastName]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        const teacher = stripHtmlToPlainText(teacherNameFromObj || teacherMap.get(teacherId) || '');
+
+        const roomId = entry.Classroom?.Id !== undefined ? String(entry.Classroom.Id) : '';
+        const room = stripHtmlToPlainText(
+          entry.Classroom?.Symbol || entry.Classroom?.Name || classroomMap.get(roomId) || '',
+        );
+
+        const isCancelled = Boolean(entry.IsCanceled);
+        const isSubstitution = Boolean(entry.IsSubstitutionClass);
+        const noteParts: string[] = [];
+        if (isSubstitution) {
+          const origSub = stripHtmlToPlainText(entry.OrgSubject?.Name || '');
+          noteParts.push(origSub ? `Zastępstwo (za: ${origSub})` : 'Zastępstwo');
+        }
+        if (entry.SubstitutionNote) {
+          noteParts.push(stripHtmlToPlainText(entry.SubstitutionNote));
+        }
+        if (isCancelled) {
+          noteParts.push('Lekcja odwołana (Librus)');
+        }
+
+        const externalId = `librus-lesson-${dateStr}-${safeNo}-${slug(subject)}`;
+        lessons.push({
+          id: externalId,
+          externalId,
+          date: dateStr,
+          dayOfWeek,
+          lessonNumber: safeNo,
+          startTime: normalizeTime(entry.HourFrom, fallbackTime.start),
+          endTime: normalizeTime(entry.HourTo, fallbackTime.end),
+          subject,
+          teacher,
+          room,
+          isCancelled,
+          isSubstitution,
+          note: noteParts.length > 0 ? noteParts.join(' · ') : undefined,
+        });
+
+        if (isCancelled) {
+          const exId = `librus-ex-${dateStr}-${slug(subject)}`;
+          if (!exemptions.some((e) => e.externalId === exId)) {
+            exemptions.push({
+              id: exId,
+              externalId: exId,
+              date: dateStr,
+              kind: 'skip-subject',
+              subject,
+              reason: `Odwołana lekcja: ${subject} (Librus)`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { lessons, exemptions };
+}
+
+/**
+ * Fallback HTML scraper for /przegladaj_plan_lekcji when a school disables Gateway Timetables.
+ */
+async function scrapeHtmlTimetableFallback(
+  jar: ScopedCookieJar,
+  weekStart: string,
+): Promise<{ lessons: LessonSlot[]; exemptions: ScheduleExemption[] }> {
+  const { response } = await librusFetch(jar, 'https://synergia.librus.pl/przegladaj_plan_lekcji', {
+    method: 'GET',
+  });
+  if (!response.ok) return { lessons: [], exemptions: [] };
+  const html = await response.text();
+  const $ = cheerio.load(html);
+  const lessons: LessonSlot[] = [];
+  const exemptions: ScheduleExemption[] = [];
+
+  $('table.decorated.plan-lekcji tbody tr.line1, table.decorated.plan-lekcji tbody tr.line0').each(
+    (_rowIdx, row) => {
+      const cells = $(row).children('td');
+      if (cells.length < 7) return;
+      const lessonNumText = $(cells[0]).text().trim();
+      const lessonNumber = Number.parseInt(lessonNumText, 10);
+      if (!Number.isFinite(lessonNumber)) return;
+
+      const timeText = $(cells[1]).text().trim();
+      const timeMatch = /(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})/.exec(timeText);
+      const fallback = LESSON_TIME_FALLBACKS[lessonNumber] ?? { start: '08:00', end: '08:45' };
+      const startTime = timeMatch ? normalizeTime(timeMatch[1], fallback.start) : fallback.start;
+      const endTime = timeMatch ? normalizeTime(timeMatch[2], fallback.end) : fallback.end;
+
+      for (let dayIdx = 0; dayIdx < 5; dayIdx++) {
+        const cell = $(cells[2 + dayIdx]);
+        const subjectEl = cell.find('.text b').first();
+        const subject = subjectEl.text().trim();
+        if (!subject) continue;
+
+        const date = addDaysYmd(weekStart, dayIdx);
+        const dayOfWeek = (dayIdx + 1) as DayOfWeek;
+        const cellText = cell.text().replace(/\s+/g, ' ').trim();
+        const isCancelled = /odwołan/i.test(cellText) || cell.find('.plan-lekcji-info').text().toLowerCase().includes('odwołan');
+        const isSubstitution = /zastępstw/i.test(cellText);
+        const roomMatch = /\bs\.\s*([A-Za-z0-9-]+)/i.exec(cellText);
+        const room = roomMatch ? roomMatch[1] : '';
+
+        const externalId = `librus-lesson-${date}-${lessonNumber}-${slug(subject)}`;
+        lessons.push({
+          id: externalId,
+          externalId,
+          date,
+          dayOfWeek,
+          lessonNumber,
+          startTime,
+          endTime,
+          subject,
+          teacher: '',
+          room,
+          isCancelled,
+          isSubstitution,
+          note: isCancelled
+            ? 'Lekcja odwołana (Librus)'
+            : isSubstitution
+              ? 'Zastępstwo (Librus)'
+              : undefined,
+        });
+
+        if (isCancelled) {
+          const exId = `librus-ex-${date}-${slug(subject)}`;
+          exemptions.push({
+            id: exId,
+            externalId: exId,
+            date,
+            kind: 'skip-subject',
+            subject,
+            reason: `Odwołana lekcja: ${subject} (Librus)`,
+          });
+        }
+      }
+    },
+  );
+
+  return { lessons, exemptions };
+}
+
+/**
+ * Scrapes recent inbox messages from /wiadomosci via cheerio (plain text only, max 15).
+ */
+async function scrapeInboxMessages(jar: ScopedCookieJar): Promise<SchoolMessage[]> {
+  try {
+    const { response } = await librusFetch(jar, 'https://synergia.librus.pl/wiadomosci', {
+      method: 'GET',
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const $ = cheerio.load(html);
+    const messages: SchoolMessage[] = [];
+
+    $('table.decorated.stretch tbody tr').each((_idx, trEl) => {
+      if (messages.length >= 15) return;
+      const tds = $(trEl).children('td');
+      if (tds.length < 5) return;
+      const author = stripHtmlToPlainText($(tds[2]).text());
+      const title = stripHtmlToPlainText($(tds[3]).text());
+      const rawDate = stripHtmlToPlainText($(tds[4]).text());
+      if (!title) return;
+      const dateMatch = /(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?)/.exec(rawDate);
+      const date = dateMatch ? dateMatch[1] : formatYmd(new Date());
+      const styleAttr = $(tds[3]).attr('style') || '';
+      const unread = /font-weight:\s*bold/i.test(styleAttr);
+      const externalId = `librus-inbox-${date.slice(0, 10)}-${slug(title)}`;
+
+      messages.push({
+        id: externalId,
+        externalId,
+        kind: 'message',
+        title,
+        author: author || 'Nauczyciel',
+        date,
+        body: title,
+        unread,
+        source: 'import',
+      });
+    });
+
+    return messages;
+  } catch {
+    return [];
+  }
+}
+
+export interface LibrusFetchOptions {
+  login: string;
+  password: string;
+  source: 'github-actions' | 'server-live';
+  referenceDateYmd?: string;
+}
+
+export async function fetchLibrusSyncPayload(
+  options: LibrusFetchOptions,
+): Promise<LibrusSyncPayload> {
+  const login = options.login.trim();
+  const password = options.password;
+  if (!login || !password) {
+    throw new Error('Missing Librus Synergia login or password.');
+  }
+
+  const jar = new ScopedCookieJar();
+  await authenticateLibrusSynergia(jar, login, password);
+
+  const todayYmd =
+    options.referenceDateYmd && /^\d{4}-\d{2}-\d{2}$/.test(options.referenceDateYmd)
+      ? options.referenceDateYmd
+      : formatYmd(new Date());
+  const weekStart = getMondayForYmd(todayYmd);
+  const nextWeekStart = addDaysYmd(weekStart, 7);
+
+  // Fetch metadata lookup maps + Me in parallel
+  const [meRes, subjectsRes, teachersRes, classroomsRes, categoriesRes] = await Promise.all([
+    fetchGatewayJson<{
+      Me?: {
+        Account?: { FirstName?: string; LastName?: string; Login?: string };
+        User?: { FirstName?: string; LastName?: string };
+      };
+    }>(jar, 'Me'),
+    fetchGatewayJson<{ Subjects?: Array<{ Id: number | string; Name: string }> }>(jar, 'Subjects'),
+    fetchGatewayJson<{
+      Users?: Array<{ Id: number | string; FirstName?: string; LastName?: string }>;
+    }>(jar, 'Users'),
+    fetchGatewayJson<{
+      Classrooms?: Array<{ Id: number | string; Symbol?: string; Name?: string }>;
+    }>(jar, 'Classrooms'),
+    fetchGatewayJson<{
+      Categories?: Array<{ Id: number | string; Name: string }>;
+    }>(jar, 'HomeWorks/Categories'),
+  ]);
+
+  const subjectMap = new Map<string, string>();
+  for (const s of subjectsRes?.Subjects ?? []) {
+    if (s.Id !== undefined && s.Name) subjectMap.set(String(s.Id), stripHtmlToPlainText(s.Name));
+  }
+  const teacherMap = new Map<string, string>();
+  for (const u of teachersRes?.Users ?? []) {
+    if (u.Id !== undefined) {
+      const full = [u.FirstName, u.LastName].filter(Boolean).join(' ').trim();
+      if (full) teacherMap.set(String(u.Id), stripHtmlToPlainText(full));
+    }
+  }
+  const classroomMap = new Map<string, string>();
+  for (const c of classroomsRes?.Classrooms ?? []) {
+    if (c.Id !== undefined) {
+      const label = stripHtmlToPlainText(c.Symbol || c.Name || '');
+      if (label) classroomMap.set(String(c.Id), label);
+    }
+  }
+  const categoryMap = new Map<string, string>();
+  for (const cat of categoriesRes?.Categories ?? []) {
+    if (cat.Id !== undefined && cat.Name) {
+      categoryMap.set(String(cat.Id), stripHtmlToPlainText(cat.Name));
+    }
+  }
+
+  // Fetch Timetables (current week + next week), HomeWorks (tests + homework), and SchoolNotices
+  const [ttCurrent, ttNext, hwRes, noticesRes, inboxMessages] = await Promise.all([
+    fetchGatewayJson<{ Timetable?: Record<string, unknown> }>(
+      jar,
+      `Timetables?weekStart=${encodeURIComponent(weekStart)}`,
+    ),
+    fetchGatewayJson<{ Timetable?: Record<string, unknown> }>(
+      jar,
+      `Timetables?weekStart=${encodeURIComponent(nextWeekStart)}`,
+    ),
+    fetchGatewayJson<{
+      HomeWorks?: Array<{
+        Id?: number | string;
+        Content?: string;
+        Date?: string;
+        Category?: { Id?: number | string };
+        Subject?: { Id?: number | string };
+        CreatedBy?: { Id?: number | string };
+      }>;
+    }>(jar, 'HomeWorks'),
+    fetchGatewayJson<{
+      SchoolNotices?: Array<{
+        Id?: string | number;
+        StartDate?: string;
+        Subject?: string;
+        Content?: string;
+        AddedBy?: { Id?: number | string };
+      }>;
+    }>(jar, 'SchoolNotices'),
+    scrapeInboxMessages(jar),
+  ]);
+
+  const parsedCurrent = parseGatewayTimetableWeek(
+    ttCurrent?.Timetable,
+    subjectMap,
+    teacherMap,
+    classroomMap,
+  );
+  const parsedNext = parseGatewayTimetableWeek(
+    ttNext?.Timetable,
+    subjectMap,
+    teacherMap,
+    classroomMap,
+  );
+
+  // Deduplicate timetable lessons (prefer current week's canonical weekly slots + keep next week exemptions)
+  let lessons = [...parsedCurrent.lessons];
+  const exemptions: ScheduleExemption[] = [...parsedCurrent.exemptions];
+  for (const ex of parsedNext.exemptions) {
+    if (!exemptions.some((e) => e.externalId === ex.externalId)) {
+      exemptions.push(ex);
+    }
+  }
+  // If current week has no lessons (e.g. weekend or break), seed from next week
+  if (lessons.length === 0 && parsedNext.lessons.length > 0) {
+    lessons = [...parsedNext.lessons];
+  }
+  // HTML fallback if Gateway API returned empty timetable
+  if (lessons.length === 0) {
+    const htmlFallback = await scrapeHtmlTimetableFallback(jar, weekStart);
+    lessons = htmlFallback.lessons;
+    for (const ex of htmlFallback.exemptions) {
+      if (!exemptions.some((e) => e.externalId === ex.externalId)) {
+        exemptions.push(ex);
+      }
+    }
+  }
+
+  // Split Gateway /HomeWorks into upcoming Tests/Quizzes vs Homework items
+  const cutoffPastYmd = addDaysYmd(todayYmd, -3);
+  const tests: SchoolTest[] = [];
+  const homework: HomeworkItem[] = [];
+
+  for (const item of hwRes?.HomeWorks ?? []) {
+    const dueDate = typeof item.Date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.Date) ? item.Date : '';
+    if (!dueDate || dueDate < cutoffPastYmd) continue;
+
+    const subjectId = item.Subject?.Id !== undefined ? String(item.Subject.Id) : '';
+    const subject = subjectMap.get(subjectId) || 'Szkoła';
+    const categoryId = item.Category?.Id !== undefined ? String(item.Category.Id) : '';
+    const categoryName = categoryMap.get(categoryId) || 'Zadanie';
+    const teacherId = item.CreatedBy?.Id !== undefined ? String(item.CreatedBy.Id) : '';
+    const teacher = teacherMap.get(teacherId) || '';
+    const content = stripHtmlToPlainText(item.Content || '');
+    const title = content ? content.slice(0, 120) : `${categoryName} — ${subject}`;
+    const rawId = item.Id !== undefined ? String(item.Id) : `${dueDate}-${slug(subject)}-${slug(title)}`;
+
+    if (isTestCategory(categoryName, content)) {
+      const externalId = `librus-test-${rawId}`;
+      tests.push({
+        id: externalId,
+        externalId,
+        date: dueDate,
+        subject,
+        category: categoryName || 'Sprawdzian',
+        title,
+        description: content || title,
+        teacher,
+        source: 'librus-import',
+      });
+    } else {
+      const externalId = `librus-hw-${rawId}`;
+      homework.push({
+        id: externalId,
+        externalId,
+        subject,
+        dueDate,
+        title,
+        notes: content.length > 120 ? content : undefined,
+        neededSupplies: extractSuppliesFromText(content),
+        completed: false,
+        source: 'import',
+      });
+    }
+  }
+
+  // SchoolNotices + scraped inbox messages
+  const messages: SchoolMessage[] = [];
+  for (const notice of (noticesRes?.SchoolNotices ?? []).slice(0, 20)) {
+    const title = stripHtmlToPlainText(notice.Subject || '');
+    const body = stripHtmlToPlainText(notice.Content || '');
+    if (!title && !body) continue;
+    const date =
+      typeof notice.StartDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(notice.StartDate)
+        ? notice.StartDate.slice(0, 10)
+        : todayYmd;
+    const authorId = notice.AddedBy?.Id !== undefined ? String(notice.AddedBy.Id) : '';
+    const author = teacherMap.get(authorId) || 'Szkoła';
+    const externalId = `librus-notice-${notice.Id !== undefined ? String(notice.Id) : `${date}-${slug(title)}`}`;
+
+    messages.push({
+      id: externalId,
+      externalId,
+      kind: 'announcement',
+      title: title || 'Ogłoszenie szkolne',
+      author,
+      date,
+      body: body || title,
+      unread: true,
+      source: 'import',
+    });
+  }
+
+  for (const msg of inboxMessages) {
+    if (!messages.some((m) => m.externalId === msg.externalId)) {
+      messages.push(msg);
+    }
+  }
+
+  const studentFirst = meRes?.Me?.Account?.FirstName || meRes?.Me?.User?.FirstName || '';
+  const studentLast = meRes?.Me?.Account?.LastName || meRes?.Me?.User?.LastName || '';
+  const studentName = [studentFirst, studentLast].filter(Boolean).join(' ').trim() || undefined;
+
+  return {
+    schemaVersion: 1,
+    kind: 'daybell-librus-sync',
+    syncedAt: new Date().toISOString(),
+    source: options.source,
+    weekStart,
+    studentName,
+    lessons,
+    exemptions,
+    tests,
+    homework,
+    messages,
+  };
+}

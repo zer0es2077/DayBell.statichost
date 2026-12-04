@@ -1,57 +1,46 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   Bell,
-  BellRing,
+  ChevronDown,
+  ChevronUp,
   Globe,
-  Loader2,
   Lock,
   LockOpen,
+  Mail,
+  Moon,
   Plus,
-  RotateCcw,
+  Sun,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   AppLanguage,
+  AppTheme,
   CommutePlace,
   DayOfWeek,
   LessonSlot,
+  LibrusSyncDiffSummary,
+  LibrusSyncSettings,
   PackingScheduleMode,
-  PackingStepConfig,
-  RuleDayOfWeek,
-  RuleEffectKind,
-  RuleTriggerKind,
   ScheduleExemption,
-  SharedClassLink,
   SmartRule,
-  SubjectKit,
   UserSettings,
+  SharedClassLink,
 } from '../types';
-import { getLocalizedPackingStep, tr } from '../utils/i18n';
-import {
-  DEFAULT_PACKING_STEPS,
-  formatShortDate,
-  getEssentialDailyItems,
-  getStudyPhaseSplit,
-} from '../utils/packingEngine';
-import { describeStudyStartAnchor } from '../utils/shortsBuilder';
-import {
-  ALL_RULE_DAYS,
-  SCHOOL_RULE_DAYS,
-  ruleWeekdayLabel,
-  weekdayLabelFromNumber,
-} from '../utils/smartEngine';
+import { tr } from '../utils/i18n';
+import { formatShortDate } from '../utils/packingEngine';
+import { useSavedScroll } from '../hooks/useSavedScroll';
 import {
   GoogleDriveSyncPanel,
   type GoogleAccountSummary,
   type PersonalSyncStats,
 } from './GoogleDriveSyncPanel';
 import type { OwnerPinState } from './HomeImportPage';
-import { PersonalRoutineSection } from './PersonalRoutineSection';
-import { SubjectKitsView } from './SubjectKitsView';
+import { LibrusAutoSyncPanel } from './LibrusAutoSyncPanel';
+import { StudyStartAnchorControl } from './StudyStartAnchorControl';
+import type { LibrusServerStatus } from '../services/librusAutoSync';
 
-export type SettingsTab = 'study' | 'routine' | 'packing' | 'rules' | 'kits' | 'sync';
+export type SettingsTab = 'general' | 'sync' | 'rules' | 'kits' | 'routine';
 
 interface SettingsPageProps {
   settings: UserSettings;
@@ -69,11 +58,13 @@ interface SettingsPageProps {
   onUpdatePlaceDays: (placeId: string, days: DayOfWeek[]) => void;
   onAddCommutePlace: (name: string, days: DayOfWeek[]) => void;
   onDeleteCommutePlace: (placeId: string) => void;
-  subjectKits: SubjectKit[];
-  onUpdateKits: (kits: SubjectKit[]) => void;
   timetable: LessonSlot[];
-  weekStartYmd: string;
-  onUpdateTimetable: (lessons: LessonSlot[]) => void;
+  todayYmd: string;
+  unreadMessagesCount: number;
+  unreadAlertsCount: number;
+  onOpenImportModal: () => void;
+  onOpenMessagesSheet: () => void;
+  onOpenAlertsDrawer: () => void;
   isExampleWorkspace: boolean;
   onLoadExampleWeek: () => void;
   onClearExampleSchedule: () => void;
@@ -97,10 +88,23 @@ interface SettingsPageProps {
   onPullSharedClass: () => Promise<void>;
   onPushSharedClass: () => Promise<void>;
   onLeaveSharedClass: () => void;
-  initialTab?: SettingsTab;
+  librusSyncSettings: LibrusSyncSettings;
+  onUpdateLibrusSyncSettings: (patch: Partial<LibrusSyncSettings>) => void;
+  librusServerStatus: LibrusServerStatus;
+  librusSyncing: boolean;
+  librusLastDiff: LibrusSyncDiffSummary | null;
+  librusSyncError: string | null;
+  onSyncEncryptedFeed: (passphraseOverride?: string) => Promise<void>;
+  onSyncLiveServer: (opts: {
+    useServerCredentials?: boolean;
+    login?: string;
+    password?: string;
+  }) => Promise<void>;
+  onImportBookmarkletRaw: (raw: string) => Promise<void>;
+  initialOpenLibrusSync?: boolean;
 }
 
-const WEEKDAY_NUMS: DayOfWeek[] = [1, 2, 3, 4, 5];
+const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
 
 export function SettingsPage({
   settings,
@@ -112,17 +116,18 @@ export function SettingsPage({
   smartRules,
   exemptions,
   onToggleRule,
-  onUpdateRule,
   onDeleteRule,
   onDeleteExemption,
   onUpdatePlaceDays,
   onAddCommutePlace,
   onDeleteCommutePlace,
-  subjectKits,
-  onUpdateKits,
   timetable,
-  weekStartYmd,
-  onUpdateTimetable,
+  todayYmd,
+  unreadMessagesCount,
+  unreadAlertsCount,
+  onOpenImportModal,
+  onOpenMessagesSheet,
+  onOpenAlertsDrawer,
   isExampleWorkspace,
   onLoadExampleWeek,
   onClearExampleSchedule,
@@ -146,1305 +151,793 @@ export function SettingsPage({
   onPullSharedClass,
   onPushSharedClass,
   onLeaveSharedClass,
-  initialTab,
+  librusSyncSettings,
+  onUpdateLibrusSyncSettings,
+  librusServerStatus,
+  librusSyncing,
+  librusLastDiff,
+  librusSyncError,
+  onSyncEncryptedFeed,
+  onSyncLiveServer,
+  onImportBookmarkletRaw,
+  initialOpenLibrusSync,
 }: SettingsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
-  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'study');
+  const theme: AppTheme = settings.theme === 'light' ? 'light' : 'dark';
 
-  useEffect(() => {
-    if (initialTab) {
-      setTab(initialTab);
-    }
-  }, [initialTab]);
   const [newPlaceName, setNewPlaceName] = useState('');
-  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
-  const [newStepLabel, setNewStepLabel] = useState('');
-  const [newStepNote, setNewStepNote] = useState('');
+  const [newPlaceDays, setNewPlaceDays] = useState<DayOfWeek[]>([1, 3, 5]);
+  const [showLibrusAutoSync, setShowLibrusAutoSync] = useState(Boolean(initialOpenLibrusSync));
+  const [showSyncSection, setShowSyncSection] = useState(false);
+  const [showStudySection, setShowStudySection] = useState(false);
+  const [showRulesSection, setShowRulesSection] = useState(false);
+  const scroll = useSavedScroll('settings');
+
   const [pinInput, setPinInput] = useState('');
-  const [pinSubmitting, setPinSubmitting] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+
+  const dayShort = (d: DayOfWeek) => {
+    const pl: Record<DayOfWeek, string> = { 1: 'Pn', 2: 'Wt', 3: 'Śr', 4: 'Cz', 5: 'Pt' };
+    const en: Record<DayOfWeek, string> = { 1: 'Mo', 2: 'Tu', 3: 'We', 4: 'Th', 5: 'Fr' };
+    return lang === 'pl' ? pl[d] : en[d];
+  };
+
+  const handleAddPlace = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newPlaceName.trim() || newPlaceDays.length === 0) return;
+    onAddCommutePlace(newPlaceName.trim(), newPlaceDays);
+    setNewPlaceName('');
+  };
 
   const handlePinSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setPinError(null);
     if (pinInput.trim().length < 4) {
-      setPinError(
-        tr(lang, 'PIN musi mieć co najmniej 4 znaki.', 'PIN must be at least 4 characters.'),
-      );
+      setPinError(tr(lang, 'PIN musi mieć co najmniej 4 znaki.', 'PIN must be at least 4 characters.'));
       return;
     }
-    setPinSubmitting(true);
-    try {
-      const err = ownerPin.configured
-        ? await onUnlockOwnerPin(pinInput.trim())
-        : await onSetupOwnerPin(pinInput.trim());
-      if (err) {
-        setPinError(err);
-      } else {
-        setPinInput('');
-      }
-    } finally {
-      setPinSubmitting(false);
-    }
+    setPinBusy(true);
+    const err = ownerPin.configured
+      ? await onUnlockOwnerPin(pinInput.trim())
+      : await onSetupOwnerPin(pinInput.trim());
+    setPinBusy(false);
+    if (err) setPinError(err);
+    else setPinInput('');
   };
-
-  const majorSplit = getStudyPhaseSplit(settings.majorTestLeadDays);
-  const quizSplit = getStudyPhaseSplit(settings.quizLeadDays);
-
-  const activeSteps =
-    settings.packingSteps && settings.packingSteps.length > 0
-      ? settings.packingSteps
-      : DEFAULT_PACKING_STEPS;
-
-  const moveStep = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= activeSteps.length) return;
-    const next = [...activeSteps];
-    const [moved] = next.splice(index, 1);
-    next.splice(target, 0, moved);
-    onUpdateSettings({ packingSteps: next });
-  };
-
-  const toggleStepEnabled = (stepId: string) => {
-    const next = activeSteps.map((s) => (s.id === stepId ? { ...s, enabled: !s.enabled } : s));
-    onUpdateSettings({ packingSteps: next });
-  };
-
-  const deleteCustomStep = (stepId: string) => {
-    const next = activeSteps.filter((s) => s.id !== stepId);
-    onUpdateSettings({ packingSteps: next });
-  };
-
-  const handleAddCustomStep = (e: FormEvent) => {
-    e.preventDefault();
-    if (!newStepLabel.trim()) return;
-    const created: PackingStepConfig = {
-      id: `step-custom-${Date.now()}`,
-      kind: 'custom',
-      label: newStepLabel.trim(),
-      enabled: true,
-      note: newStepNote.trim() || undefined,
-    };
-    onUpdateSettings({ packingSteps: [...activeSteps, created] });
-    setNewStepLabel('');
-    setNewStepNote('');
-  };
-
-  const permissionLabel =
-    browserPermission === 'granted'
-      ? tr(lang, 'włączone', 'granted')
-      : browserPermission === 'denied'
-        ? tr(lang, 'zablokowane', 'denied')
-        : browserPermission === 'unsupported'
-          ? tr(lang, 'nieobsługiwane', 'unsupported')
-          : tr(lang, 'nie ustawiono', 'default');
 
   return (
-    <div className="h-full w-full overflow-hidden flex flex-col max-w-5xl mx-auto px-4 sm:px-6 py-4 gap-4">
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+    <div
+      ref={scroll.containerRef}
+      onScroll={scroll.handleScroll}
+      className="h-full w-full overflow-y-auto overscroll-contain"
+    >
+      <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6 pb-28 lg:pb-10 space-y-4">
+        {/* Header */}
         <div>
-          <h1 className="text-lg font-bold text-blue-200">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-50">
             {tr(lang, 'Ustawienia', 'Settings')}
           </h1>
-          <p className="text-xs text-blue-400">
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
             {tr(
               lang,
-              'Język, plan nauki, kolejność pakowania, trasy i zestawy przedmiotów',
-              'Language, study schedule, step-by-step packing routine, commute routes & kits',
+              'Wygląd, synchronizacja Google Drive, nauka, reguły i import danych',
+              'Appearance, Google Drive sync, study timing, rules, and data tools',
             )}
           </p>
         </div>
 
-        <div
-          data-no-swipe="true"
-          className="flex items-center gap-1 p-1 bg-[#070B14] border border-blue-950 rounded-lg overflow-x-auto no-scrollbar"
-        >
-          {(
-            [
-              ['study', tr(lang, 'Nauka i alerty', 'Study & Alerts')],
-              ['routine', tr(lang, 'Mój dzień (prywatne)', 'My Day (Private)')],
-              ['kits', tr(lang, 'Co pakować i plan', 'What to Pack & Plan')],
-              ['packing', tr(lang, 'Kolejność pakowania', 'Packing Order')],
-              ['rules', tr(lang, 'Trasy i reguły', 'Routes & Rules')],
-              ['sync', tr(lang, 'Sync i Klasa', 'Sync & Class')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                tab === id ? 'bg-blue-500 text-black' : 'text-blue-400 hover:text-blue-200'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+        {/* Section 1: Appearance & Language + Quick Tools */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Theme & Language */}
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Wygląd i język', 'Appearance & Language')}
+            </h2>
 
-      <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pb-6">
-        {tab === 'study' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Language Switcher Card */}
-            <section className="md:col-span-2 bg-[#070B14] border border-blue-950 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <Globe className="h-5 w-5 text-blue-400 shrink-0" />
-                <div>
-                  <h2 className="text-sm font-semibold text-blue-200">
-                    {tr(lang, 'Język aplikacji / App Language', 'App Language / Język aplikacji')}
-                  </h2>
-                  <p className="text-xs text-blue-400 mt-0.5">
-                    {tr(
-                      lang,
-                      'Przełącz cały interfejs między polskim a angielskim',
-                      'Switch the entire interface between Polish and English',
-                    )}
-                  </p>
+            {/* Theme Switch */}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">
+                  {tr(lang, 'Motyw', 'Theme')}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-zinc-400">
+                  {tr(lang, 'Przełącz między ciemnym i jasnym', 'Switch between dark and light')}
                 </div>
               </div>
+              <div
+                role="group"
+                aria-label={tr(lang, 'Wybór motywu', 'Theme selector')}
+                className="flex items-center p-1 bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ theme: 'dark' })}
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    theme === 'dark'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400'
+                  }`}
+                >
+                  <Moon className="h-3.5 w-3.5" />
+                  {tr(lang, 'Ciemny', 'Dark')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ theme: 'light' })}
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    theme === 'light'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400'
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5" />
+                  {tr(lang, 'Jasny', 'Light')}
+                </button>
+              </div>
+            </div>
 
+            {/* Language Switch */}
+            <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-zinc-800">
               <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-slate-400 dark:text-zinc-500" />
+                <div>
+                  <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">
+                    {tr(lang, 'Język', 'Language')}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">Polski / English</div>
+                </div>
+              </div>
+              <div
+                role="group"
+                aria-label={tr(lang, 'Język aplikacji', 'App language')}
+                className="flex items-center p-1 bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl shrink-0"
+              >
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ language: 'pl' })}
-                  className={`min-h-[42px] px-4 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-lg transition-colors ${
                     lang === 'pl'
-                      ? 'bg-blue-500 text-black border-blue-500'
-                      : 'bg-black border-blue-900 text-blue-300 hover:border-blue-500'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400'
                   }`}
                 >
-                  Polski (PL)
+                  Polski
                 </button>
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ language: 'en' })}
-                  className={`min-h-[42px] px-4 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`px-3 min-h-[36px] text-xs font-semibold rounded-lg transition-colors ${
                     lang === 'en'
-                      ? 'bg-blue-500 text-black border-blue-500'
-                      : 'bg-black border-blue-900 text-blue-300 hover:border-blue-500'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400'
                   }`}
                 >
-                  English (EN)
+                  English
                 </button>
               </div>
-            </section>
+            </div>
+          </section>
 
-            {/* Sprawdziany & Kartkówki Advance Study Feed */}
-            <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-5">
-              <div className="pb-3 border-b border-blue-950 flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-blue-200">
-                    {tr(lang, 'Harmonogram nauki w Kanale', 'Study Schedule in Moment Feed')}
-                  </h2>
-                  <p className="text-xs text-blue-400 mt-0.5">
-                    {tr(
-                      lang,
-                      'Pierwsza połowa (zaokrąglona w dół, min. 1 dzień) to Nauka; reszta dni to Powtórka',
-                      'First half (rounded down, min 1 day) is Learn; remaining days are Repeat',
-                    )}
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-blue-300 cursor-pointer shrink-0 select-none">
-                  <input
-                    type="checkbox"
-                    checked={settings.showStudyBlocks !== false}
-                    onChange={(e) => onUpdateSettings({ showStudyBlocks: e.target.checked })}
-                    className="h-4 w-4 accent-blue-500 cursor-pointer"
-                  />
-                  <span>{tr(lang, 'Czas nauki', 'Learning time')}</span>
-                </label>
-              </div>
+          {/* Import, Inbox & Data Tools */}
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Import, wiadomości i dane', 'Import, Messages & Data')}
+            </h2>
 
-              <div className={settings.showStudyBlocks === false ? 'opacity-45 space-y-5' : 'space-y-5'}>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-blue-300">
-                    {tr(
-                      lang,
-                      'Wyprzedzenie dla sprawdzianów',
-                      'Sprawdziany / Major Tests advance days',
-                    )}
-                  </label>
-                  <span className="font-mono text-[11px] text-cyan-300">
-                    {tr(
-                      lang,
-                      `${majorSplit.learningDays}d Nauka · ${majorSplit.repeatingDays}d Powtórka`,
-                      `${majorSplit.learningDays}d Learn · ${majorSplit.repeatingDays}d Repeat`,
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {[2, 3, 4, 5, 7, 10].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => onUpdateSettings({ majorTestLeadDays: d })}
-                      className={`flex-1 min-h-[40px] font-mono text-xs font-bold rounded-lg border transition-colors ${
-                        settings.majorTestLeadDays === d
-                          ? 'bg-blue-500 text-black border-blue-500'
-                          : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
-                      }`}
-                    >
-                      {d}d
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={onOpenImportModal}
+                className="min-h-[44px] px-3 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {tr(lang, 'Import Librus', 'Import Librus')}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenMessagesSheet}
+                className="min-h-[44px] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Mail className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                <span>
+                  {tr(lang, 'Wiadomości', 'Messages')}
+                  {unreadMessagesCount > 0 ? ` (${unreadMessagesCount})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenAlertsDrawer}
+                className="min-h-[44px] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Bell className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {tr(lang, 'Alerty', 'Alerts')}
+                  {unreadAlertsCount > 0 ? ` (${unreadAlertsCount})` : ''}
+                </span>
+              </button>
+            </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-blue-300">
-                    {tr(
-                      lang,
-                      'Wyprzedzenie dla kartkówek',
-                      'Kartkówki / Quizzes advance days',
-                    )}
-                  </label>
-                  <span className="font-mono text-[11px] text-cyan-300">
-                    {tr(
-                      lang,
-                      `${quizSplit.learningDays}d Nauka${quizSplit.repeatingDays > 0 ? ` · ${quizSplit.repeatingDays}d Powtórka` : ''}`,
-                      `${quizSplit.learningDays}d Learn${quizSplit.repeatingDays > 0 ? ` · ${quizSplit.repeatingDays}d Repeat` : ''}`,
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {[1, 2, 3, 4, 5].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => onUpdateSettings({ quizLeadDays: d })}
-                      className={`flex-1 min-h-[40px] font-mono text-xs font-bold rounded-lg border transition-colors ${
-                        settings.quizLeadDays === d
-                          ? 'bg-blue-500 text-black border-blue-500'
-                          : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
-                      }`}
-                    >
-                      {d}d
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <label className="block text-xs font-medium text-blue-300">
-                  {tr(lang, 'Dzienny czas nauki', 'Planned study duration per day')}
-                </label>
-                <div className="flex items-center gap-1.5">
-                  {[15, 20, 30, 35, 45, 60].map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => onUpdateSettings({ dailyStudyMinutes: mins })}
-                      className={`flex-1 min-h-[40px] font-mono text-xs font-bold rounded-lg border transition-colors ${
-                        settings.dailyStudyMinutes === mins
-                          ? 'bg-blue-500 text-black border-blue-500'
-                          : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
-                  ))}
-                </div>
-              </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-1">
-                <div>
-                  <label
-                    htmlFor="study-start-time"
-                    className="block text-xs font-medium text-blue-300 mb-1"
-                  >
-                    {(settings.studyStartAnchor ?? 'fixed') === 'fixed'
-                      ? tr(lang, 'Godzina nauki', 'Study block time')
-                      : tr(lang, 'Zapasowa godzina nauki', 'Fallback study time')}
-                  </label>
-                  <input
-                    id="study-start-time"
-                    type="time"
-                    value={settings.studyStartTime}
-                    onChange={(e) => onUpdateSettings({ studyStartTime: e.target.value })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-black text-blue-200 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setTab('routine')}
-                    className="mt-1.5 text-[11px] text-cyan-300 hover:text-cyan-200 underline text-left"
-                  >
-                    {(settings.studyStartAnchor ?? 'fixed') === 'fixed'
-                      ? tr(lang, 'Lub ustaw start nauki po wybranym bloku →', 'Or start studying after a block/event →')
-                      : `${describeStudyStartAnchor(settings, lang)} · ${tr(lang, 'Zmień', 'Change')}`}
-                  </button>
-                </div>
-                <div>
-                  <label
-                    htmlFor="pack-reminder-time"
-                    className="block text-xs font-medium text-blue-300 mb-1"
-                  >
-                    {tr(lang, 'Przypomnienie o pakowaniu', 'Pack tonight reminder')}
-                  </label>
-                  <input
-                    id="pack-reminder-time"
-                    type="time"
-                    value={settings.packReminderTime}
-                    onChange={(e) => onUpdateSettings({ packReminderTime: e.target.value })}
-                    className="w-full px-3 py-2 text-xs font-mono bg-black text-blue-200 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* Notifications, Shorts Feed & Workspace Data */}
-            <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-5">
-              <div className="pb-3 border-b border-blue-950">
-                <h2 className="text-sm font-semibold text-blue-200">
-                  {tr(lang, 'Powiadomienia i działanie Kanału', 'Notifications & Feed Behavior')}
-                </h2>
-                <p className="text-xs text-blue-400 mt-0.5">
-                  {tr(
-                    lang,
-                    'Alerty po lekcjach, przewijanie kart i lokalne dane',
-                    'Dismissal push alerts, Shorts ergonomics, and local data',
-                  )}
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-xs">
-                    <div className="font-semibold text-blue-200">
-                      {tr(lang, 'Powiadomienia przeglądarki', 'Browser dismissal notifications')}
-                    </div>
-                    <div className="text-blue-400">
-                      {tr(lang, `Status: ${permissionLabel}`, `Status: ${permissionLabel}`)}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {browserPermission === 'default' && (
-                      <button
-                        type="button"
-                        onClick={onRequestBrowserPermission}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-lg whitespace-nowrap"
-                      >
-                        <Bell className="h-3.5 w-3.5" />
-                        {tr(lang, 'Włącz', 'Enable')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={onSendPreviewNotification}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 rounded-lg whitespace-nowrap"
-                    >
-                      <BellRing className="h-3.5 w-3.5 text-blue-400" />
-                      {tr(lang, 'Testuj', 'Test')}
-                    </button>
-                  </div>
-                </div>
-
-                <label className="flex items-center justify-between gap-3 py-2.5 border-t border-blue-950 cursor-pointer">
-                  <span className="text-xs text-blue-300">
-                    {tr(
-                      lang,
-                      'Automatycznie przewiń do następnej karty po odhaczeniu',
-                      'Auto-scroll to next item right after checking done',
-                    )}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoAdvanceOnCheck}
-                    onChange={(e) => onUpdateSettings({ autoAdvanceOnCheck: e.target.checked })}
-                    className="h-4 w-4 accent-blue-500"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 py-2.5 border-t border-blue-950 cursor-pointer">
-                  <span className="text-xs text-blue-300">
-                    {tr(
-                      lang,
-                      'Pokazuj zwykłe lekcje jako karty w Kanale',
-                      'Include routine class periods inside Moment Feed',
-                    )}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={settings.showLessonsInFeed}
-                    onChange={(e) => onUpdateSettings({ showLessonsInFeed: e.target.checked })}
-                    className="h-4 w-4 accent-blue-500"
-                  />
-                </label>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-blue-950">
-                  {isExampleWorkspace ? (
-                    <button
-                      type="button"
-                      onClick={onClearExampleSchedule}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-rose-300 bg-rose-950/30 hover:bg-rose-950/60 border border-rose-900/70 rounded-lg whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {tr(lang, 'Wyczyść przykład', 'Clear Example Schedule')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onLoadExampleWeek}
-                      className="px-3.5 py-2 text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 rounded-lg whitespace-nowrap"
-                    >
-                      {tr(lang, 'Wczytaj przykład', 'Load Example Week')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onResetWorkspace}
-                    className="px-3.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-950/30 border border-rose-900/60 rounded-lg whitespace-nowrap"
-                  >
-                    {tr(lang, 'Wyczyść dane lokalne', 'Clear Local Data')}
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* Owner AI PIN Lock (only shown when server AI backend is running) */}
-            {ownerPin.available && (
-              <section className="md:col-span-2 bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-blue-950">
-                  <div className="flex items-center gap-2">
-                    {ownerPin.token ? (
-                      <LockOpen className="h-4 w-4 text-cyan-300" />
-                    ) : (
-                      <Lock className="h-4 w-4 text-blue-400" />
-                    )}
-                    <div>
-                      <h2 className="text-sm font-semibold text-blue-200">
-                        {tr(lang, 'Blokada PIN właściciela (AI)', 'Owner AI PIN Lock')}
-                      </h2>
-                      <p className="text-xs text-blue-400">
-                        {tr(
-                          lang,
-                          'Chroni wbudowane AI na serwerze, żeby znajomi nie zużywali Twojego limitu',
-                          'Protects built-in server AI so friends cannot spend your AI quota',
-                        )}
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`font-mono text-[11px] font-semibold px-2.5 py-1 rounded border ${
-                      ownerPin.token
-                        ? 'border-cyan-500/60 text-cyan-300'
-                        : 'border-blue-900 text-blue-400'
-                    }`}
-                  >
-                    {ownerPin.token
-                      ? tr(lang, 'Odblokowane (tylko ta sesja)', 'Unlocked (this session only)')
-                      : ownerPin.configured
-                        ? tr(lang, 'Zablokowane', 'Locked')
-                        : tr(lang, 'Nieustawione — ustaw PIN', 'Unclaimed — Set PIN')}
-                  </span>
-                </div>
-
-                {ownerPin.token ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-blue-300">
-                      {tr(
-                        lang,
-                        'Wbudowane skanowanie screenów, skróty wiadomości i podział nauki AI działają tylko w tej karcie przeglądarki do momentu zablokowania lub odświeżenia.',
-                        'Built-in screenshot scanning, AI summaries, and AI study breakdowns are enabled only in this browser tab until you lock or refresh.',
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={onLockOwnerPin}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 rounded-lg whitespace-nowrap"
-                    >
-                      <Lock className="h-3.5 w-3.5" />
-                      {tr(lang, 'Zablokuj AI teraz', 'Lock AI Now')}
-                    </button>
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={handlePinSubmit}
-                    className="flex flex-wrap items-center gap-2.5"
-                  >
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={pinInput}
-                      onChange={(e) => setPinInput(e.target.value)}
-                      placeholder={
-                        ownerPin.configured
-                          ? tr(
-                              lang,
-                              'Wpisz PIN właściciela, aby odblokować wbudowane AI...',
-                              'Enter Owner PIN to unlock built-in AI...',
-                            )
-                          : tr(
-                              lang,
-                              'Ustaw nowy PIN właściciela (min. 4 znaki)...',
-                              'Set a new 4+ character Owner PIN...',
-                            )
-                      }
-                      className="flex-1 min-w-[200px] px-3 py-2 text-xs bg-black text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
-                    />
-                    <button
-                      type="submit"
-                      disabled={pinSubmitting}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                    >
-                      {pinSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      {ownerPin.configured
-                        ? tr(lang, 'Odblokuj AI właściciela', 'Unlock Owner AI')
-                        : tr(lang, 'Ustaw PIN właściciela', 'Set Owner PIN')}
-                    </button>
-                    {pinError && <p className="w-full text-xs text-rose-400">{pinError}</p>}
-                  </form>
-                )}
-              </section>
-            )}
-          </div>
-        )}
-
-        {tab === 'routine' && (
-          <PersonalRoutineSection
-            settings={settings}
-            timetable={timetable}
-            exemptions={exemptions}
-            weekStartYmd={weekStartYmd}
-            onUpdateSettings={onUpdateSettings}
-          />
-        )}
-
-        {tab === 'packing' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Step-by-Step Packing Sequence */}
-            <section className="lg:col-span-7 bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4">
-              <div className="pb-3 border-b border-blue-950 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-blue-200">
-                    {tr(lang, 'Kolejność pakowania krok po kroku', 'Step-by-Step Packing Routine')}
-                  </h2>
-                  <p className="text-xs text-blue-400 mt-0.5">
-                    {tr(
-                      lang,
-                      'Kanał prowadzi Cię przez pakowanie dokładnie w tej kolejności',
-                      'Your Moment Feed walks through these steps in this exact order',
-                    )}
-                  </p>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              {isExampleWorkspace ? (
                 <button
                   type="button"
-                  onClick={() => onUpdateSettings({ packingSteps: DEFAULT_PACKING_STEPS })}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-400 hover:text-blue-200 border border-blue-950 hover:border-blue-700 rounded-lg whitespace-nowrap"
+                  onClick={onClearExampleSchedule}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-900/60 rounded-xl whitespace-nowrap"
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  {tr(lang, 'Domyślna kolejność', 'Reset Order')}
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {tr(lang, 'Wyczyść przykład', 'Clear Example')}
                 </button>
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onLoadExampleWeek}
+                  className="px-3.5 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-xl whitespace-nowrap"
+                >
+                  {tr(lang, 'Wczytaj przykład', 'Load Example Week')}
+                </button>
+              )}
 
-              <div className="divide-y divide-blue-950">
-                {activeSteps.map((step, idx) => {
-                  const localized = getLocalizedPackingStep(step, lang);
-                  return (
-                    <div
-                      key={step.id}
-                      className={`py-3 flex items-center justify-between gap-3 ${
-                        !step.enabled ? 'opacity-45' : ''
-                      }`}
-                    >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <span className="font-mono text-xs text-blue-500 tabular-nums mt-0.5 w-5 shrink-0">
-                          {idx + 1}.
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-blue-200 truncate">
-                            {localized.label}
-                          </div>
-                          {localized.note && (
-                            <div className="text-xs text-blue-400 truncate mt-0.5">
-                              {localized.note}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+              <button
+                type="button"
+                onClick={onResetWorkspace}
+                className="px-3.5 min-h-[40px] text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-xl whitespace-nowrap"
+              >
+                {tr(lang, 'Wyczyść dane lokalne', 'Clear Local Data')}
+              </button>
+            </div>
+          </section>
+        </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => moveStep(idx, -1)}
-                          disabled={idx === 0}
-                          aria-label={tr(
-                            lang,
-                            `Przesuń ${localized.label} w górę`,
-                            `Move ${localized.label} up`,
-                          )}
-                          className="p-1.5 text-blue-400 hover:text-blue-200 disabled:opacity-25"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveStep(idx, 1)}
-                          disabled={idx === activeSteps.length - 1}
-                          aria-label={tr(
-                            lang,
-                            `Przesuń ${localized.label} w dół`,
-                            `Move ${localized.label} down`,
-                          )}
-                          className="p-1.5 text-blue-400 hover:text-blue-200 disabled:opacity-25"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleStepEnabled(step.id)}
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded border ml-1 ${
-                            step.enabled
-                              ? 'border-cyan-400/60 text-cyan-300'
-                              : 'border-blue-900 text-blue-500'
-                          }`}
-                        >
-                          {step.enabled ? tr(lang, 'Wł.', 'On') : tr(lang, 'Wył.', 'Off')}
-                        </button>
-                        {step.kind === 'custom' && (
-                          <button
-                            type="button"
-                            onClick={() => deleteCustomStep(step.id)}
-                            aria-label={tr(
-                              lang,
-                              `Usuń ${localized.label}`,
-                              `Delete ${localized.label}`,
-                            )}
-                            className="p-1.5 text-blue-500 hover:text-rose-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Right Column: Add Custom Step & Packing Timing */}
-            <div className="lg:col-span-5 space-y-4">
-              <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4">
-                <div className="pb-3 border-b border-blue-950">
-                  <h2 className="text-sm font-semibold text-blue-200">
-                    {tr(lang, 'Kiedy się pakujesz?', 'When Do You Pack?')}
-                  </h2>
-                  <p className="text-xs text-blue-400 mt-0.5">
-                    {tr(
+        {/* Section 2A: Collapsible Automated Librus Synergia Sync */}
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowLibrusAutoSync((v) => !v)}
+            className="w-full min-h-[56px] px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Auto-Sync z Librus Synergia', 'Librus Synergia Auto-Sync')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                {librusSyncSettings.enabled && librusSyncSettings.lastSyncedAt
+                  ? tr(
                       lang,
-                      'Wybierz, kiedy karty pakowania pojawiają się w Kanale',
-                      'Choose when packing slides appear in your Moment Feed',
+                      'Aktywny · automatyczne pobieranie planu, odwołań, sprawdzianów i zadań',
+                      'Active · automatic timetable, cancellations, tests & homework sync',
+                    )
+                  : tr(
+                      lang,
+                      'Harmonogram GitHub (szyfrowany), serwer na żywo lub zakładka 1-Tap SSO',
+                      'Encrypted GitHub schedule, live server pull, or 1-Tap SSO bookmarklet',
                     )}
-                  </p>
-                </div>
+              </p>
+            </div>
+            {showLibrusAutoSync ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
 
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      ['morning', tr(lang, 'Rano', 'Morning')],
-                      ['evening', tr(lang, 'Wieczorem', 'Night Before')],
-                      ['both', tr(lang, 'Oba', 'Both')],
-                    ] as Array<[PackingScheduleMode, string]>
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => onUpdateSettings({ packingSchedule: mode })}
-                      className={`min-h-[42px] px-2 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap ${
-                        settings.packingSchedule === mode
-                          ? 'bg-blue-500 text-black border-blue-500'
-                          : 'bg-black border-blue-950 text-blue-300 hover:border-blue-600'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+          {showLibrusAutoSync && (
+            <div className="p-4 sm:p-5 pt-3 border-t border-slate-100 dark:border-zinc-800">
+              <LibrusAutoSyncPanel
+                lang={lang}
+                syncSettings={librusSyncSettings}
+                onUpdateSyncSettings={onUpdateLibrusSyncSettings}
+                serverStatus={librusServerStatus}
+                ownerAiUnlocked={Boolean(ownerPin.token)}
+                syncing={librusSyncing}
+                lastDiff={librusLastDiff}
+                syncError={librusSyncError}
+                onSyncEncryptedFeed={onSyncEncryptedFeed}
+                onSyncLiveServer={onSyncLiveServer}
+                onImportBookmarkletRaw={onImportBookmarkletRaw}
+              />
+            </div>
+          )}
+        </section>
 
-                <div className="pt-3 border-t border-blue-950 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-blue-200">
-                      {tr(lang, 'Rozpakowywanie zbędnych rzeczy', 'Unpack unnecessary items')}
-                    </div>
-                    <p className="text-[11px] text-blue-400 mt-0.5 leading-relaxed">
-                      {tr(
-                        lang,
-                        'Automatycznie pokazuje, co wyjąć z plecaka z poprzedniego dnia, żeby nie nosić ciężaru',
-                        'Automatically lists leftover items from the previous school day to remove from your bag',
-                      )}
-                    </p>
-                  </div>
+        {/* Section 2B: Collapsible Google Drive Personal & Shared Class Sync */}
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowSyncSection((v) => !v)}
+            className="w-full min-h-[56px] px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Synchronizacja Google Drive i klasa', 'Google Drive & Shared Class Sync')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                {hasGoogleToken && googleUser
+                  ? `${googleUser.email || googleUser.displayName || tr(lang, 'Połączono', 'Connected')}${classLink ? ` · ${classLink.className}` : ''}`
+                  : tr(lang, 'Kopia osobista i wspólny plan klasy', 'Personal cloud backup & shared class sync')}
+              </p>
+            </div>
+            {showSyncSection ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showSyncSection && (
+            <div className="p-4 sm:p-5 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <GoogleDriveSyncPanel
+                lang={lang}
+                googleUser={googleUser}
+                hasToken={hasGoogleToken}
+                signingIn={googleSigningIn}
+                onSignIn={onGoogleSignIn}
+                onSignOut={onGoogleSignOut}
+                personalLastSyncedAt={personalLastSyncedAt}
+                personalStats={personalStats}
+                onSavePersonalSync={onSavePersonalSync}
+                onLoadPersonalSync={onLoadPersonalSync}
+                classLink={classLink}
+                onCreateSharedClass={onCreateSharedClass}
+                onJoinSharedClass={onJoinSharedClass}
+                onPullSharedClass={onPullSharedClass}
+                onPushSharedClass={onPushSharedClass}
+                onLeaveSharedClass={onLeaveSharedClass}
+              />
+            </div>
+          )}
+        </section>
+
+        {/* Section 3: Collapsible Study Timing, Packing & Alerts */}
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowStudySection((v) => !v)}
+            className="w-full min-h-[56px] px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Nauka, pakowanie i powiadomienia', 'Study Timing, Packing & Alerts')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                {tr(lang, 'Start nauki', 'Study')} {settings.studyStartTime} · {settings.dailyStudyMinutes} min/
+                {tr(lang, 'dzień', 'day')} · {tr(lang, 'Sprawdzian', 'Exam')} {settings.majorTestLeadDays}d
+              </p>
+            </div>
+            {showStudySection ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showStudySection && (
+            <div className="p-4 sm:p-5 pt-3 border-t border-slate-100 dark:border-zinc-800 grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+              <StudyStartAnchorControl
+                settings={settings}
+                timetable={timetable}
+                exemptions={exemptions}
+                referenceDateYmd={todayYmd}
+                onUpdateSettings={onUpdateSettings}
+              />
+
+              <div className="bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                  {tr(lang, 'Ustawienia nauki i pakowania', 'Study & Packing Preferences')}
+                </h3>
+
+            {/* Packing schedule mode */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+                {tr(lang, 'Kiedy pokazywać pakowanie w Dziś', 'When packing appears in Today')}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['evening', tr(lang, 'Wieczorem', 'Evening')],
+                    ['morning', tr(lang, 'Rano', 'Morning')],
+                    ['both', tr(lang, 'Oba', 'Both')],
+                  ] as Array<[PackingScheduleMode, string]>
+                ).map(([mode, label]) => (
                   <button
+                    key={mode}
                     type="button"
-                    role="switch"
-                    aria-checked={settings.showUnpacking !== false}
-                    onClick={() =>
-                      onUpdateSettings({ showUnpacking: settings.showUnpacking === false })
-                    }
-                    className={`min-h-[34px] px-3 text-xs font-bold rounded-lg border transition-colors shrink-0 ${
-                      settings.showUnpacking !== false
-                        ? 'bg-amber-400 text-black border-amber-400'
-                        : 'bg-black text-blue-400 border-blue-900 hover:border-blue-600'
+                    onClick={() => onUpdateSettings({ packingSchedule: mode })}
+                    className={`min-h-[40px] px-3 text-xs font-semibold rounded-xl border transition-colors ${
+                      settings.packingSchedule === mode
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300'
                     }`}
                   >
-                    {settings.showUnpacking !== false
-                      ? tr(lang, 'Wł.', 'On')
-                      : tr(lang, 'Wył.', 'Off')}
+                    {label}
                   </button>
-                </div>
-              </section>
-
-              <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4">
-                <div className="pb-3 border-b border-blue-950">
-                  <h2 className="text-sm font-semibold text-blue-200">
-                    {tr(lang, 'Dodaj własny krok pakowania', 'Add Custom Packing Step')}
-                  </h2>
-                  <p className="text-xs text-blue-400 mt-0.5">
-                    {tr(
-                      lang,
-                      'Osobiste rzeczy: ładowarka, klucze, bilet miesięczny albo leki',
-                      'Personal routine checks like charger, keys, transit card, or meds',
-                    )}
-                  </p>
-                </div>
-
-                <form onSubmit={handleAddCustomStep} className="space-y-2.5">
-                  <input
-                    type="text"
-                    required
-                    value={newStepLabel}
-                    onChange={(e) => setNewStepLabel(e.target.value)}
-                    placeholder={tr(
-                      lang,
-                      'Krok (np. Sprawdź klucze, ładowarkę i słuchawki)',
-                      'Step (e.g. Check keys, phone charger & earbuds)',
-                    )}
-                    className="w-full px-3 py-2 text-xs bg-black text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
-                  />
-                  <input
-                    type="text"
-                    value={newStepNote}
-                    onChange={(e) => setNewStepNote(e.target.value)}
-                    placeholder={tr(
-                      lang,
-                      'Krótka notatka (opcjonalnie)',
-                      'Short reminder note (optional)',
-                    )}
-                    className="w-full px-3 py-2 text-xs bg-black text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {tr(lang, 'Dodaj krok pakowania', 'Add Packing Step')}
-                  </button>
-                </form>
-              </section>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
 
-        {tab === 'rules' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4">
-              <div className="pb-3 border-b border-blue-950">
-                <h2 className="text-sm font-semibold text-blue-200">
-                  {tr(lang, 'Miejsca, które mijasz po drodze', 'Commute Places You Walk Past')}
-                </h2>
-                <p className="text-xs text-blue-400 mt-0.5">
-                  {tr(
-                    lang,
-                    'Służą do planowania zakupów i sprawunków dokładnie po lekcjach',
-                    'Used to time supply errands right as you leave school',
-                  )}
-                </p>
-              </div>
-
-              {commutePlaces.map((place) => (
-                <div
-                  key={place.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-blue-950"
-                >
-                  <span className="text-sm font-medium text-blue-200">{place.name}</span>
-                  <div className="flex items-center gap-1">
-                    {WEEKDAY_NUMS.map((dow) => {
-                      const active = place.daysOfWeek.includes(dow);
-                      return (
-                        <button
-                          key={dow}
-                          type="button"
-                          onClick={() => {
-                            const next = active
-                              ? place.daysOfWeek.filter((d) => d !== dow)
-                              : [...place.daysOfWeek, dow].sort();
-                            onUpdatePlaceDays(place.id, next);
-                          }}
-                          className={`px-2 py-1 text-[11px] font-semibold rounded border ${
-                            active
-                              ? 'bg-blue-500 text-black border-blue-500'
-                              : 'bg-black border-blue-950 text-blue-400'
-                          }`}
-                        >
-                          {weekdayLabelFromNumber(dow, lang)}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => onDeleteCommutePlace(place.id)}
-                      aria-label={tr(lang, `Usuń ${place.name}`, `Remove ${place.name}`)}
-                      className="p-1 text-blue-500 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!newPlaceName.trim()) return;
-                  onAddCommutePlace(newPlaceName.trim(), [1, 3, 4]);
-                  setNewPlaceName('');
-                }}
-                className="flex gap-2"
-              >
+            {/* Study parameters */}
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <label className="space-y-1">
+                <span className="block text-xs text-slate-600 dark:text-zinc-400">
+                  {tr(lang, 'Nauka dziennie (min)', 'Study / day (min)')}
+                </span>
                 <input
-                  type="text"
-                  value={newPlaceName}
-                  onChange={(e) => setNewPlaceName(e.target.value)}
-                  placeholder={tr(
-                    lang,
-                    'Dodaj miejsce (np. Sklep papierniczy)...',
-                    'Add place (e.g. Stationery Shop)...',
-                  )}
-                  className="flex-1 px-3 py-2 text-xs bg-black text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
+                  type="number"
+                  min={15}
+                  max={180}
+                  step={5}
+                  value={settings.dailyStudyMinutes}
+                  onChange={(e) =>
+                    onUpdateSettings({ dailyStudyMinutes: Math.max(15, Number(e.target.value) || 35) })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
                 />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-lg whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {tr(lang, 'Dodaj', 'Add')}
-                </button>
-              </form>
-            </section>
+              </label>
 
-            <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 space-y-4">
-              <div className="pb-3 border-b border-blue-950">
-                <h2 className="text-sm font-semibold text-blue-200">
-                  {tr(lang, 'Reguły i aktywne zwolnienia', 'Smart Rules & Active Exemptions')}
-                </h2>
-              </div>
+              <label className="space-y-1">
+                <span className="block text-xs text-slate-600 dark:text-zinc-400">
+                  {tr(lang, 'Czas wolny (min)', 'Free time (min)')}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={240}
+                  step={10}
+                  value={settings.freeTimeMinutes ?? 30}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      freeTimeMinutes: Math.max(0, Math.min(240, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                />
+              </label>
 
-              <div className="space-y-3">
-                <div>
-                  <div className="text-xs font-semibold text-blue-400">
-                    {tr(
-                      lang,
-                      `Reguły automatyczne (${smartRules.length})`,
-                      `Automation Rules (${smartRules.length})`,
-                    )}
-                  </div>
-                  <p className="text-[11px] text-blue-500 mt-0.5">
-                    {tr(
-                      lang,
-                      'Wybierz dni działania i dostosuj efekt (zadanie, dodanie/pominięcie rzeczy w plecaku lub alert).',
-                      'Pick active days and adjust each rule’s live effect (task, pack/skip item, or alert).',
-                    )}
-                  </p>
-                </div>
-                {smartRules.length === 0 ? (
-                  <p className="text-xs text-blue-500">
-                    {tr(lang, 'Brak utworzonych reguł.', 'No smart rules created yet.')}
-                  </p>
-                ) : (
-                  smartRules.map((rule) => {
-                    const effectiveDays: RuleDayOfWeek[] =
-                      Array.isArray(rule.activeDays) && rule.activeDays.length > 0
-                        ? rule.activeDays
-                        : SCHOOL_RULE_DAYS;
-                    const effectKind: RuleEffectKind = rule.effectKind ?? 'add-task';
-                    const triggerKind: RuleTriggerKind =
-                      rule.triggerKind ?? (rule.requireHomework ? 'on-homework' : 'always');
-                    const isEditing = editingRuleId === rule.id;
+              <label className="space-y-1">
+                <span className="block text-xs text-slate-600 dark:text-zinc-400">
+                  {tr(lang, 'Dni nauki (sprawdzian)', 'Exam lead days')}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={14}
+                  value={settings.majorTestLeadDays}
+                  onChange={(e) =>
+                    onUpdateSettings({ majorTestLeadDays: Math.max(1, Number(e.target.value) || 5) })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                />
+              </label>
 
-                    const timingLabel =
-                      rule.timing === 'custom'
-                        ? rule.customTime || '16:00'
-                        : rule.timing === 'before-school'
-                          ? tr(lang, 'Przed szkołą', 'Before school')
-                          : rule.timing === 'evening'
-                            ? tr(lang, 'Wieczorem', 'Evening')
-                            : tr(lang, 'Po lekcjach', 'After school');
+              <label className="space-y-1">
+                <span className="block text-xs text-slate-600 dark:text-zinc-400">
+                  {tr(lang, 'Dni nauki (kartkówka)', 'Quiz lead days')}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={settings.quizLeadDays}
+                  onChange={(e) =>
+                    onUpdateSettings({ quizLeadDays: Math.max(1, Number(e.target.value) || 3) })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-mono bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                />
+              </label>
+            </div>
 
-                    const effectBadge =
-                      effectKind === 'pack-item'
-                        ? tr(lang, `Spakuj: ${rule.effectItem || '—'}`, `Pack: ${rule.effectItem || '—'}`)
-                        : effectKind === 'skip-pack-item'
-                          ? tr(lang, `Nie pakuj: ${rule.effectItem || '—'}`, `Skip: ${rule.effectItem || '—'}`)
-                          : effectKind === 'notify-only'
-                            ? tr(lang, `Alert · ${timingLabel}`, `Alert · ${timingLabel}`)
-                            : tr(lang, `Zadanie · ${timingLabel}`, `Task · ${timingLabel}`);
+            {/* Toggles */}
+            <div className="divide-y divide-slate-100 dark:divide-zinc-800 pt-1">
+              <label className="py-2.5 flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+                  {tr(lang, 'Pokazuj bloki nauki do sprawdzianów', 'Show daily exam study blocks')}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.showStudyBlocks !== false}
+                  onChange={(e) => onUpdateSettings({ showStudyBlocks: e.target.checked })}
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
 
-                    const triggerBadge =
-                      triggerKind === 'always'
-                        ? tr(lang, 'Każdy wybrany dzień', 'Every chosen day')
-                        : triggerKind === 'on-subject-day'
-                          ? tr(
-                              lang,
-                              `Lekcja: ${rule.subjectMatch === '*' ? 'dowolna' : rule.subjectMatch}`,
-                              `Class: ${rule.subjectMatch === '*' ? 'any' : rule.subjectMatch}`,
-                            )
-                          : tr(
-                              lang,
-                              `Praca domowa (${rule.subjectMatch === '*' ? 'wszystkie' : rule.subjectMatch})`,
-                              `Homework (${rule.subjectMatch === '*' ? 'all' : rule.subjectMatch})`,
-                            );
+              <label className="py-2.5 flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+                  {tr(lang, 'Pokazuj przypomnienia o wypakowaniu plecaka', 'Show daily bag unpacking steps')}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.showUnpacking !== false}
+                  onChange={(e) => onUpdateSettings({ showUnpacking: e.target.checked })}
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
 
-                    return (
-                      <div
-                        key={rule.id}
-                        className="py-3 space-y-2.5 border-b border-blue-950"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-blue-200">{rule.name}</div>
-                            <div className="text-xs text-cyan-300 mt-0.5">{effectBadge}</div>
-                            <div className="text-[11px] text-blue-400 mt-0.5">
-                              {triggerBadge}
-                              {rule.placeName ? ` · ${rule.placeName}` : ''}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setEditingRuleId(isEditing ? null : rule.id)}
-                              className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
-                                isEditing
-                                  ? 'bg-blue-500 text-black border-blue-500'
-                                  : 'border-blue-900 text-blue-300 hover:border-blue-500'
-                              }`}
-                            >
-                              {isEditing
-                                ? tr(lang, 'Gotowe', 'Done')
-                                : tr(lang, 'Dostosuj', 'Adjust')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onToggleRule(rule.id)}
-                              className={`px-2 py-1 text-[11px] font-semibold rounded border ${
-                                rule.enabled
-                                  ? 'border-cyan-400/60 text-cyan-300'
-                                  : 'border-blue-900 text-blue-500'
-                              }`}
-                            >
-                              {rule.enabled ? tr(lang, 'Wł.', 'On') : tr(lang, 'Wył.', 'Off')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteRule(rule.id)}
-                              aria-label={tr(lang, 'Usuń regułę', 'Delete rule')}
-                              className="p-1 text-blue-500 hover:text-rose-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
+              <label className="py-2.5 flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+                  {tr(lang, 'Przewijaj automatycznie w trybie Skupienia', 'Auto-advance in Focus Mode')}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.autoAdvanceOnCheck}
+                  onChange={(e) => onUpdateSettings({ autoAdvanceOnCheck: e.target.checked })}
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
+            </div>
 
-                        <div className="flex flex-wrap items-center gap-1">
-                          {ALL_RULE_DAYS.map((dow) => {
-                            const active = effectiveDays.includes(dow);
-                            return (
-                              <button
-                                key={dow}
-                                type="button"
-                                onClick={() => {
-                                  const next = active
-                                    ? effectiveDays.filter((d) => d !== dow)
-                                    : ([...effectiveDays, dow].sort((a, b) => a - b) as RuleDayOfWeek[]);
-                                  if (next.length === 0) return;
-                                  onUpdateRule(rule.id, { activeDays: next });
-                                }}
-                                className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
-                                  active
-                                    ? 'bg-blue-500 text-black border-blue-500'
-                                    : 'bg-black border-blue-950 text-blue-400 hover:border-blue-700'
-                                }`}
-                              >
-                                {ruleWeekdayLabel(dow, lang)}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {isEditing && (
-                          <div className="p-3 bg-black border border-blue-900 rounded-xl space-y-3">
-                            {/* Adjust trigger */}
-                            <div className="space-y-1.5">
-                              <div className="text-[11px] font-semibold text-blue-400">
-                                {tr(lang, 'Kiedy działa', 'Trigger')}
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                {(
-                                  [
-                                    ['always', tr(lang, 'Każdy dzień', 'Every day')],
-                                    ['on-subject-day', tr(lang, 'Gdy lekcja', 'On class')],
-                                    ['on-homework', tr(lang, 'Praca dom.', 'Homework')],
-                                  ] as Array<[RuleTriggerKind, string]>
-                                ).map(([tk, label]) => (
-                                  <button
-                                    key={tk}
-                                    type="button"
-                                    onClick={() =>
-                                      onUpdateRule(rule.id, {
-                                        triggerKind: tk,
-                                        requireHomework: tk === 'on-homework',
-                                      })
-                                    }
-                                    className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
-                                      triggerKind === tk
-                                        ? 'bg-blue-500 text-black border-blue-500'
-                                        : 'bg-[#070B14] border-blue-950 text-blue-300 hover:border-blue-600'
-                                    }`}
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                              </div>
-                              {triggerKind !== 'always' && (
-                                <input
-                                  type="text"
-                                  value={rule.subjectMatch}
-                                  onChange={(e) =>
-                                    onUpdateRule(rule.id, { subjectMatch: e.target.value || '*' })
-                                  }
-                                  placeholder={tr(lang, 'Przedmiot lub *', 'Subject or *')}
-                                  className="w-full px-3 py-1.5 text-xs bg-[#070B14] text-blue-200 border border-blue-900 rounded-lg"
-                                />
-                              )}
-                            </div>
-
-                            {/* Adjust effect */}
-                            <div className="space-y-1.5">
-                              <div className="text-[11px] font-semibold text-blue-400">
-                                {tr(lang, 'Efekt reguły', 'Rule effect')}
-                              </div>
-                              <div className="grid grid-cols-2 gap-1.5">
-                                {(
-                                  [
-                                    ['add-task', tr(lang, 'Dodaj zadanie', 'Add task')],
-                                    ['pack-item', tr(lang, 'Spakuj rzecz', 'Pack item')],
-                                    ['skip-pack-item', tr(lang, 'Nie pakuj', 'Skip item')],
-                                    ['notify-only', tr(lang, 'Tylko alert', 'Alert only')],
-                                  ] as Array<[RuleEffectKind, string]>
-                                ).map(([ek, label]) => (
-                                  <button
-                                    key={ek}
-                                    type="button"
-                                    onClick={() =>
-                                      onUpdateRule(rule.id, {
-                                        effectKind: ek,
-                                        effectItem:
-                                          (ek === 'pack-item' || ek === 'skip-pack-item') &&
-                                          !rule.effectItem
-                                            ? rule.name
-                                            : rule.effectItem,
-                                        effectText:
-                                          (ek === 'add-task' || ek === 'notify-only') &&
-                                          !rule.effectText
-                                            ? rule.name
-                                            : rule.effectText,
-                                      })
-                                    }
-                                    className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
-                                      effectKind === ek
-                                        ? 'bg-blue-500 text-black border-blue-500'
-                                        : 'bg-[#070B14] border-blue-950 text-blue-300 hover:border-blue-600'
-                                    }`}
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* Effect value input */}
-                            {effectKind === 'pack-item' || effectKind === 'skip-pack-item' ? (
-                              <div className="space-y-1">
-                                <div className="text-[11px] font-semibold text-blue-400">
-                                  {effectKind === 'pack-item'
-                                    ? tr(lang, 'Rzecz do spakowania', 'Item to pack')
-                                    : tr(lang, 'Rzecz do pominięcia', 'Item to skip')}
-                                </div>
-                                <input
-                                  type="text"
-                                  value={rule.effectItem || ''}
-                                  onChange={(e) =>
-                                    onUpdateRule(rule.id, { effectItem: e.target.value })
-                                  }
-                                  placeholder={tr(lang, 'np. Strój na basen, Podręcznik', 'e.g. Swim gear, Textbook')}
-                                  className="w-full px-3 py-1.5 text-xs bg-[#070B14] text-blue-200 border border-blue-900 rounded-lg"
-                                />
-                              </div>
-                            ) : (
-                              <div className="space-y-2">
-                                <div className="space-y-1">
-                                  <div className="text-[11px] font-semibold text-blue-400">
-                                    {tr(lang, 'Treść zadania / alertu', 'Task / alert text')}
-                                  </div>
-                                  <input
-                                    type="text"
-                                    value={rule.effectText ?? rule.taskTemplate ?? ''}
-                                    onChange={(e) =>
-                                      onUpdateRule(rule.id, {
-                                        effectText: e.target.value,
-                                        taskTemplate: e.target.value || rule.taskTemplate,
-                                      })
-                                    }
-                                    className="w-full px-3 py-1.5 text-xs bg-[#070B14] text-blue-200 border border-blue-900 rounded-lg"
-                                  />
-                                </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                                  {(
-                                    [
-                                      ['before-school', tr(lang, 'Rano', 'Morning')],
-                                      ['at-dismissal', tr(lang, 'Po lekcjach', 'Dismissal')],
-                                      ['evening', tr(lang, 'Wieczorem', 'Evening')],
-                                      ['custom', tr(lang, 'Godzina', 'Custom')],
-                                    ] as const
-                                  ).map(([t, label]) => (
-                                    <button
-                                      key={t}
-                                      type="button"
-                                      onClick={() =>
-                                        onUpdateRule(rule.id, {
-                                          timing: t,
-                                          customTime: t === 'custom' ? rule.customTime || '16:00' : rule.customTime,
-                                        })
-                                      }
-                                      className={`px-2 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
-                                        rule.timing === t
-                                          ? 'bg-blue-500 text-black border-blue-500'
-                                          : 'bg-[#070B14] border-blue-950 text-blue-300 hover:border-blue-600'
-                                      }`}
-                                    >
-                                      {label}
-                                    </button>
-                                  ))}
-                                </div>
-                                {rule.timing === 'custom' && (
-                                  <input
-                                    type="time"
-                                    value={rule.customTime || '16:00'}
-                                    onChange={(e) =>
-                                      onUpdateRule(rule.id, { customTime: e.target.value })
-                                    }
-                                    className="w-36 px-2.5 py-1.5 text-xs font-mono bg-[#070B14] text-blue-200 border border-blue-900 rounded-lg"
-                                  />
-                                )}
-                                <label className="flex items-center gap-2 text-[11px] text-blue-300 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={rule.notifyBrowser}
-                                    onChange={(e) =>
-                                      onUpdateRule(rule.id, { notifyBrowser: e.target.checked })
-                                    }
-                                    className="accent-blue-500 h-3.5 w-3.5"
-                                  />
-                                  <span>{tr(lang, 'Wysyłaj powiadomienie (Alert)', 'Send notification alert')}</span>
-                                </label>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
+            {/* Browser Notifications */}
+            <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-500 dark:text-zinc-400">
+                {browserPermission === 'granted'
+                  ? tr(lang, 'Powiadomienia przeglądarki: Włączone', 'Browser notifications: On')
+                  : tr(lang, 'Powiadomienia przeglądarki', 'Browser notifications')}
+              </span>
+              <div className="flex items-center gap-2">
+                {browserPermission === 'default' && (
+                  <button
+                    type="button"
+                    onClick={onRequestBrowserPermission}
+                    className="px-3 min-h-[36px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg"
+                  >
+                    {tr(lang, 'Włącz', 'Enable')}
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={onSendPreviewNotification}
+                  className="px-3 min-h-[36px] text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-lg"
+                >
+                  {tr(lang, 'Testuj alert', 'Test Alert')}
+                </button>
               </div>
+            </div>
+              </div>
+            </div>
+          )}
+        </section>
 
-              <div className="space-y-2 pt-2">
-                <div className="text-xs font-semibold text-cyan-300">
-                  {tr(
-                    lang,
-                    `Jednodniowe zwolnienia (${exemptions.length})`,
-                    `One-Day Exemptions (${exemptions.length})`,
-                  )}
-                </div>
-                {exemptions.length === 0 ? (
-                  <p className="text-xs text-blue-500">
-                    {tr(lang, 'Brak aktywnych zwolnień.', 'No exemptions active.')}
-                  </p>
-                ) : (
-                  exemptions.map((ex) => (
-                    <div
-                      key={ex.id}
-                      className="py-1.5 flex items-center justify-between gap-2 text-xs border-b border-blue-950"
-                    >
-                      <span className="text-blue-200">
-                        <span className="font-mono tabular-nums text-blue-400">
-                          {formatShortDate(ex.date, lang)}
-                        </span>{' '}
-                        · {ex.reason}
+        {/* Section 4: Collapsible Smart Rules, Commute Places & Exemptions */}
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowRulesSection((v) => !v)}
+            className="w-full min-h-[56px] px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Reguły automatyczne, miejsca i zwolnienia', 'Auto Rules, Commute Places & Exemptions')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                {smartRules.length} {tr(lang, 'reguł', 'rules')} · {commutePlaces.length}{' '}
+                {tr(lang, 'miejsc', 'places')} · {exemptions.length} {tr(lang, 'zwolnień', 'exemptions')}
+              </p>
+            </div>
+            {showRulesSection ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {showRulesSection && (
+            <div className="px-5 pb-5 pt-2 border-t border-slate-100 dark:border-zinc-800 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Commute Places */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-slate-700 dark:text-zinc-300">
+                  {tr(lang, 'Miejsca po drodze ze szkoły', 'Commute Stops (Shops / Library)')}
+                </h3>
+                {commutePlaces.map((place) => (
+                  <div
+                    key={place.id}
+                    className="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                        {place.name}
                       </span>
                       <button
                         type="button"
-                        onClick={() => onDeleteExemption(ex.id)}
-                        aria-label={tr(lang, 'Usuń zwolnienie', 'Delete exemption')}
-                        className="p-1 text-blue-500 hover:text-rose-400"
+                        onClick={() => onDeleteCommutePlace(place.id)}
+                        className="p-1 text-slate-400 hover:text-rose-500"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  ))
+                    <div className="flex gap-1.5">
+                      {WEEKDAYS.map((d) => {
+                        const active = place.daysOfWeek.includes(d);
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => {
+                              const next = active
+                                ? place.daysOfWeek.filter((x) => x !== d)
+                                : [...place.daysOfWeek, d].sort((a, b) => a - b);
+                              if (next.length > 0) onUpdatePlaceDays(place.id, next);
+                            }}
+                            className={`min-h-[34px] px-2.5 text-xs font-semibold rounded-lg border ${
+                              active
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {dayShort(d)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                <form onSubmit={handleAddPlace} className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newPlaceName}
+                      onChange={(e) => setNewPlaceName(e.target.value)}
+                      placeholder={tr(lang, 'Nowe miejsce (np. Papierniczy)', 'New stop (e.g. Stationery shop)')}
+                      className="flex-1 min-h-[40px] px-3 text-xs bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3.5 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl inline-flex items-center gap-1"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {tr(lang, 'Dodaj', 'Add')}
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {WEEKDAYS.map((d) => {
+                      const active = newPlaceDays.includes(d);
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() =>
+                            setNewPlaceDays((prev) =>
+                              prev.includes(d)
+                                ? prev.length > 1
+                                  ? prev.filter((x) => x !== d)
+                                  : prev
+                                : [...prev, d].sort((a, b) => a - b),
+                            )
+                          }
+                          className={`min-h-[32px] px-2.5 text-[11px] font-semibold rounded-lg border ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
+                              : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {dayShort(d)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </form>
+              </div>
+
+              {/* Smart Rules & Exemptions */}
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold text-slate-700 dark:text-zinc-300">
+                    {tr(lang, 'Aktywne reguły', 'Active Smart Rules')}
+                  </h3>
+                  {smartRules.length === 0 ? (
+                    <p className="text-xs text-slate-400 dark:text-zinc-500">
+                      {tr(lang, 'Brak reguł. Dodaj regułę przez przycisk +.', 'No smart rules yet. Add one via +.')}
+                    </p>
+                  ) : (
+                    smartRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="p-3 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl flex items-center justify-between gap-2"
+                      >
+                        <label className="flex items-center gap-2.5 min-w-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={rule.enabled}
+                            onChange={() => onToggleRule(rule.id)}
+                            className="h-4 w-4 accent-blue-600 shrink-0"
+                          />
+                          <span className="text-xs font-medium text-slate-800 dark:text-zinc-200 truncate">
+                            {rule.name}
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRule(rule.id)}
+                          className="p-1 text-slate-400 hover:text-rose-500 shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {exemptions.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold text-slate-700 dark:text-zinc-300">
+                      {tr(lang, 'Zwolnienia jednodniowe', 'One-Day Exemptions')}
+                    </h3>
+                    {exemptions.map((ex) => (
+                      <div
+                        key={ex.id}
+                        className="py-1.5 flex items-center justify-between gap-2 text-xs border-b border-slate-100 dark:border-zinc-800"
+                      >
+                        <span className="text-slate-700 dark:text-zinc-300">
+                          <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                            {formatShortDate(ex.date, lang)}
+                          </span>{' '}
+                          · {ex.reason}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteExemption(ex.id)}
+                          className="p-1 text-slate-400 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-            </section>
-          </div>
-        )}
+            </div>
+          )}
+        </section>
 
-        {tab === 'kits' && (
-          <SubjectKitsView
-            subjectKits={subjectKits}
-            onUpdateKits={onUpdateKits}
-            dailyEssentials={
-              Array.isArray(settings.dailyEssentials)
-                ? settings.dailyEssentials
-                : getEssentialDailyItems(lang)
-            }
-            onUpdateDailyEssentials={(dailyEssentials) => onUpdateSettings({ dailyEssentials })}
-            timetable={timetable}
-            weekStartYmd={weekStartYmd}
-            onUpdateTimetable={onUpdateTimetable}
-            lang={lang}
-          />
-        )}
-
-        {tab === 'sync' && (
-          <GoogleDriveSyncPanel
-            lang={lang}
-            googleUser={googleUser}
-            hasToken={hasGoogleToken}
-            signingIn={googleSigningIn}
-            onSignIn={onGoogleSignIn}
-            onSignOut={onGoogleSignOut}
-            personalLastSyncedAt={personalLastSyncedAt}
-            personalStats={personalStats}
-            onSavePersonalSync={onSavePersonalSync}
-            onLoadPersonalSync={onLoadPersonalSync}
-            classLink={classLink}
-            onCreateSharedClass={onCreateSharedClass}
-            onJoinSharedClass={onJoinSharedClass}
-            onPullSharedClass={onPullSharedClass}
-            onPushSharedClass={onPushSharedClass}
-            onLeaveSharedClass={onLeaveSharedClass}
-          />
+        {/* Optional Owner PIN Lock (only when server AI backend is running) */}
+        {ownerPin.available && (
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {ownerPin.token ? (
+                  <LockOpen className="h-4 w-4 text-emerald-500" />
+                ) : (
+                  <Lock className="h-4 w-4 text-slate-400" />
+                )}
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                    {tr(lang, 'PIN właściciela (AI serwera)', 'Owner AI PIN Lock')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    {ownerPin.token
+                      ? tr(lang, 'Odblokowane na tę sesję', 'Unlocked for this session')
+                      : tr(lang, 'Chroni wbudowane AI na serwerze', 'Protects built-in server AI quota')}
+                  </p>
+                </div>
+              </div>
+              {ownerPin.token ? (
+                <button
+                  type="button"
+                  onClick={onLockOwnerPin}
+                  className="px-3.5 min-h-[38px] text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 rounded-xl"
+                >
+                  {tr(lang, 'Zablokuj', 'Lock')}
+                </button>
+              ) : (
+                <form onSubmit={handlePinSubmit} className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="PIN"
+                    className="w-32 min-h-[38px] px-3 text-xs bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                  />
+                  <button
+                    type="submit"
+                    disabled={pinBusy}
+                    className="px-3.5 min-h-[38px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl"
+                  >
+                    {ownerPin.configured ? tr(lang, 'Odblokuj', 'Unlock') : tr(lang, 'Ustaw', 'Set')}
+                  </button>
+                </form>
+              )}
+            </div>
+            {pinError && <div className="text-xs text-rose-600 dark:text-rose-400">{pinError}</div>}
+          </section>
         )}
       </div>
     </div>

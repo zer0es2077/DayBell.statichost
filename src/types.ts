@@ -14,6 +14,7 @@ export interface LessonSlot {
   isCancelled?: boolean;
   isSubstitution?: boolean;
   note?: string;
+  externalId?: string;
 }
 
 export interface ExamSharedNote {
@@ -34,6 +35,7 @@ export interface SchoolTest {
   source: 'librus-import' | 'ai-message' | 'manual';
   sourceMessageId?: string;
   sharedNotes?: ExamSharedNote[];
+  externalId?: string;
 }
 
 export interface SchoolMessage {
@@ -45,6 +47,7 @@ export interface SchoolMessage {
   body: string;
   unread?: boolean;
   source: 'import' | 'manual';
+  externalId?: string;
 }
 
 export interface HomeworkItem {
@@ -56,6 +59,7 @@ export interface HomeworkItem {
   neededSupplies: string[];
   completed: boolean;
   source: 'import' | 'ai-command' | 'manual';
+  externalId?: string;
 }
 
 export interface CommutePlace {
@@ -120,6 +124,7 @@ export interface ScheduleExemption {
   itemLabel?: string;
   customDismissalTime?: string; // HH:MM
   reason: string;
+  externalId?: string;
 }
 
 export interface DerivedSmartTask {
@@ -283,6 +288,7 @@ export interface PackingStepConfig {
 export type PackingScheduleMode = 'morning' | 'evening' | 'both';
 export type FeedViewMode = 'focus' | 'plan';
 export type AppLanguage = 'pl' | 'en';
+export type AppTheme = 'dark' | 'light';
 
 export type PersonalBlockCategory = 'meal' | 'transit' | 'sleep' | 'hobby' | 'custom';
 
@@ -314,6 +320,7 @@ export interface PersonalTimeBlock {
 
 export interface UserSettings {
   language: AppLanguage; // UI language ('pl' default for Polish students, 'en' English)
+  theme?: AppTheme; // 'dark' default, instant switch to 'light'
   showStudyBlocks?: boolean; // Enable/disable daily test-prep learning blocks in feed (default true)
   majorTestLeadDays: number; // Sprawdzian / Praca klasowa advance study days (default 5)
   quizLeadDays: number; // Kartkówka / Quiz advance study days (default 3)
@@ -332,6 +339,66 @@ export interface UserSettings {
   dailyEssentials?: string[]; // Student's editable list of items packed every school day
   personalTimeBlocks?: PersonalTimeBlock[]; // Strictly private carved-out daily time blocks (never shared with class)
   freeTimeMinutes?: number; // Desired free time placed automatically between homework and test prep (default 30)
+  librusSync?: LibrusSyncSettings; // Automated Librus Synergia sync preferences (never stores passwords/passphrases)
+}
+
+export type LibrusSyncMode = 'github-feed' | 'server-live' | 'bookmarklet';
+
+export interface LibrusSyncScope {
+  timetable: boolean;
+  tests: boolean;
+  homework: boolean;
+  messages: boolean;
+}
+
+export interface LibrusSyncSettings {
+  enabled: boolean;
+  mode: LibrusSyncMode;
+  feedUrl: string; // Relative or same-origin URL (default "./librus-sync.enc.json")
+  autoSyncOnOpen: boolean;
+  lastSyncedAt?: string | null;
+  lastPayloadHash?: string | null;
+  lastSource?: string | null;
+  scope: LibrusSyncScope;
+}
+
+export interface LibrusSyncPayload {
+  schemaVersion: 1;
+  kind: 'daybell-librus-sync';
+  syncedAt: string;
+  source: 'github-actions' | 'server-live' | 'bookmarklet';
+  weekStart: string;
+  studentName?: string;
+  schoolClass?: string;
+  lessons: LessonSlot[];
+  exemptions: ScheduleExemption[];
+  tests: SchoolTest[];
+  homework: HomeworkItem[];
+  messages: SchoolMessage[];
+}
+
+export interface EncryptedLibrusFeed {
+  schemaVersion: 1;
+  kind: 'daybell-librus-encrypted-feed';
+  alg: 'AES-256-GCM';
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  syncedAt: string;
+  salt: string; // base64 (16 bytes)
+  iv: string; // base64 (12 bytes)
+  ciphertext: string; // base64 (ciphertext + 16-byte GCM authTag)
+}
+
+export interface LibrusSyncDiffSummary {
+  syncedAt: string;
+  source: 'github-actions' | 'server-live' | 'bookmarklet';
+  addedLessons: number;
+  updatedLessons: number;
+  cancelledLessons: number;
+  addedTests: number;
+  addedHomework: number;
+  addedMessages: number;
+  totalChanges: number;
 }
 
 export interface SharedClassLink {

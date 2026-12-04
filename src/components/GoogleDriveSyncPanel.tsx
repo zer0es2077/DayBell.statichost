@@ -329,20 +329,22 @@ export function GoogleDriveSyncPanel({
   return (
     <div className="space-y-4">
       {/* Google Account Connection Banner */}
-      <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
-          <Cloud className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+          <div className="h-10 w-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Cloud className="h-5 w-5" />
+          </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-blue-200">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-50">
               {tr(lang, 'Konto Google Drive', 'Google Drive Account')}
             </h2>
             {hasToken && googleUser ? (
-              <p className="text-xs text-cyan-300 mt-0.5 truncate">
+              <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5 truncate">
                 {googleUser.displayName ? `${googleUser.displayName} · ` : ''}
                 {googleUser.email || tr(lang, 'Połączono z Dyskiem Google', 'Connected to Google Drive')}
               </p>
             ) : googleUser ? (
-              <p className="text-xs text-amber-300 mt-0.5">
+              <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
                 {tr(
                   lang,
                   `Sesja Google Drive wygasła (${googleUser.email || 'konto Google'}) — zaloguj się ponownie, aby zsynchronizować.`,
@@ -350,7 +352,7 @@ export function GoogleDriveSyncPanel({
                 )}
               </p>
             ) : (
-              <p className="text-xs text-blue-400 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                 {tr(
                   lang,
                   'Zaloguj się przez Google, aby synchronizować swój plan między urządzeniami i współdzielić plan z klasą.',
@@ -367,7 +369,7 @@ export function GoogleDriveSyncPanel({
               type="button"
               disabled={signingIn}
               onClick={() => void runDirectAction('sign-in', onSignIn)}
-              className="inline-flex items-center gap-2.5 min-h-[42px] px-4 py-2 text-xs font-semibold text-[#1F1F1F] bg-white hover:bg-slate-100 disabled:opacity-60 border border-[#747775] rounded-lg shadow-xs transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2.5 min-h-[44px] px-4 py-2 text-xs font-semibold text-[#1F1F1F] bg-white hover:bg-slate-100 disabled:opacity-60 border border-slate-300 dark:border-zinc-600 rounded-xl shadow-xs transition-colors whitespace-nowrap"
             >
               {signingIn || busyAction === 'sign-in' ? (
                 <Loader2 className="h-4 w-4 animate-spin text-[#4285F4]" />
@@ -381,7 +383,7 @@ export function GoogleDriveSyncPanel({
               type="button"
               disabled={isBusy}
               onClick={() => void runDirectAction('sign-out', onSignOut)}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-semibold text-blue-300 hover:text-blue-100 bg-black border border-blue-900 hover:border-blue-500 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 rounded-xl transition-colors whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5" />
               {tr(lang, 'Wyloguj', 'Sign Out')}
@@ -391,13 +393,13 @@ export function GoogleDriveSyncPanel({
       </section>
 
       {errorMsg && (
-        <div className="bg-rose-950/35 border border-rose-800/80 rounded-xl px-4 py-3 flex items-start justify-between gap-3">
-          <p className="text-xs text-rose-300 leading-relaxed">{errorMsg}</p>
+        <div className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 rounded-xl px-4 py-3 flex items-start justify-between gap-3">
+          <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">{errorMsg}</p>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
             aria-label={tr(lang, 'Zamknij błąd', 'Dismiss error')}
-            className="text-rose-400 hover:text-rose-200 shrink-0"
+            className="text-rose-600 dark:text-rose-400 hover:text-rose-900 dark:hover:text-rose-200 shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -406,14 +408,14 @@ export function GoogleDriveSyncPanel({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Card 1: Personal Sync (appDataFolder) */}
-        <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 flex flex-col justify-between gap-4">
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
-            <div className="pb-3 border-b border-blue-950 flex items-start justify-between gap-2">
+            <div className="pb-3 border-b border-slate-100 dark:border-zinc-800 flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-blue-200">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-50">
                   {tr(lang, 'Synchronizacja osobista (Twoje urządzenia)', 'Personal Sync (Your Devices)')}
                 </h3>
-                <p className="text-xs text-blue-400 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                   {tr(
                     lang,
                     'Zapisuje wszystko na Twoim prywatnym Dysku Google: reguły, co pakować, ustawienia, postęp nauki i połączenie z klasą.',
@@ -421,7 +423,7 @@ export function GoogleDriveSyncPanel({
                   )}
                 </p>
               </div>
-              <ShieldCheck className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
+              <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             </div>
 
             <div className="grid grid-cols-3 gap-2 text-center">
@@ -430,29 +432,32 @@ export function GoogleDriveSyncPanel({
                 [tr(lang, 'Reguły', 'Rules'), personalStats.rules],
                 [tr(lang, 'Zestawy', 'Kits'), personalStats.kits],
               ].map(([label, count]) => (
-                <div key={String(label)} className="p-2.5 bg-black border border-blue-950 rounded-xl">
-                  <div className="font-mono text-base font-bold tabular-nums text-blue-200">
+                <div
+                  key={String(label)}
+                  className="p-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                >
+                  <div className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-zinc-50">
                     {count}
                   </div>
-                  <div className="text-[11px] text-blue-400">{label}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">{label}</div>
                 </div>
               ))}
             </div>
 
-            <div className="text-xs text-blue-400 flex items-center justify-between gap-2 pt-1">
+            <div className="text-xs text-slate-500 dark:text-zinc-400 flex items-center justify-between gap-2 pt-1">
               <span>{tr(lang, 'Ostatnia synchronizacja:', 'Last synced:')}</span>
-              <span className="font-mono text-blue-300">
+              <span className="font-mono text-slate-700 dark:text-zinc-300">
                 {formatSyncTimestamp(personalLastSyncedAt, lang)}
               </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-blue-950">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-3 border-t border-slate-100 dark:border-zinc-800">
             <button
               type="button"
               disabled={!hasToken || isBusy}
               onClick={openSavePersonalModal}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
             >
               <CloudUpload className="h-4 w-4 shrink-0" />
               {tr(lang, 'Zapisz na Dysku', 'Save to Drive')}
@@ -461,12 +466,12 @@ export function GoogleDriveSyncPanel({
               type="button"
               disabled={!hasToken || isBusy}
               onClick={() => void runDirectAction('load-personal', onLoadPersonalSync)}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
             >
               {busyAction === 'load-personal' ? (
                 <Loader2 className="h-4 w-4 animate-spin shrink-0" />
               ) : (
-                <CloudDownload className="h-4 w-4 shrink-0 text-blue-400" />
+                <CloudDownload className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
               )}
               {tr(lang, 'Wczytaj z Dysku', 'Load from Drive')}
             </button>
@@ -474,14 +479,14 @@ export function GoogleDriveSyncPanel({
         </section>
 
         {/* Card 2: Shared Class Plan (drive.file) */}
-        <section className="bg-[#070B14] border border-blue-950 rounded-2xl p-5 flex flex-col justify-between gap-4">
+        <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
-            <div className="pb-3 border-b border-blue-950 flex items-start justify-between gap-2">
+            <div className="pb-3 border-b border-slate-100 dark:border-zinc-800 flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-blue-200">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-50">
                   {tr(lang, 'Wspólny plan klasy', 'Shared Class Plan')}
                 </h3>
-                <p className="text-xs text-blue-400 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                   {tr(
                     lang,
                     'Cała klasa ma jeden plan lekcji, prace domowe, sprawdziany i wspólne notatki do nich, a każdy zachowuje swoje prywatne reguły i pakowanie.',
@@ -489,16 +494,16 @@ export function GoogleDriveSyncPanel({
                   )}
                 </p>
               </div>
-              <Users className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+              <Users className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
             </div>
 
             {/* Shared vs Private Clarity Strip */}
             <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <div className="p-2.5 bg-black border border-blue-950 rounded-xl">
-                <div className="font-semibold text-cyan-300">
+              <div className="p-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl">
+                <div className="font-semibold text-blue-700 dark:text-blue-400">
                   {tr(lang, 'Wspólne dla klasy', 'Shared with Class')}
                 </div>
-                <div className="text-blue-400 mt-0.5 leading-snug">
+                <div className="text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
                   {tr(
                     lang,
                     'Plan lekcji, prace domowe, sprawdziany i notatki',
@@ -506,11 +511,11 @@ export function GoogleDriveSyncPanel({
                   )}
                 </div>
               </div>
-              <div className="p-2.5 bg-black border border-blue-950 rounded-xl">
-                <div className="font-semibold text-blue-200">
+              <div className="p-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl">
+                <div className="font-semibold text-slate-800 dark:text-zinc-200">
                   {tr(lang, 'Tylko Twoje (prywatne)', 'Private to You')}
                 </div>
-                <div className="text-blue-400 mt-0.5 leading-snug">
+                <div className="text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
                   {tr(
                     lang,
                     'Bloki dnia, czas wolny, reguły, Co pakować, zwolnienia',
@@ -522,13 +527,13 @@ export function GoogleDriveSyncPanel({
 
             {classLink ? (
               <div className="space-y-3 pt-1">
-                <div className="p-3.5 bg-black border border-blue-900 rounded-xl space-y-2.5">
+                <div className="p-3.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-bold text-blue-200 truncate">
+                      <div className="text-sm font-bold text-slate-900 dark:text-zinc-50 truncate">
                         {tr(lang, `Klasa: ${classLink.className}`, `Class: ${classLink.className}`)}
                       </div>
-                      <div className="text-[11px] text-blue-400 truncate">
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
                         {classLink.lastUpdatedBy
                           ? tr(
                               lang,
@@ -539,10 +544,10 @@ export function GoogleDriveSyncPanel({
                       </div>
                     </div>
                     <span
-                      className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded border shrink-0 ${
+                      className={`font-mono text-[11px] font-semibold shrink-0 ${
                         classLink.shareRole === 'writer'
-                          ? 'border-cyan-500/60 text-cyan-300'
-                          : 'border-blue-800 text-blue-400'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-zinc-400'
                       }`}
                     >
                       {classLink.shareRole === 'writer'
@@ -552,11 +557,11 @@ export function GoogleDriveSyncPanel({
                   </div>
 
                   {/* Copyable Class Invite Link & Code */}
-                  <div className="space-y-2 pt-2 border-t border-blue-950">
+                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-zinc-800">
                     <button
                       type="button"
                       onClick={() => void handleCopyInviteLink()}
-                      className="w-full inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 rounded-lg transition-colors whitespace-nowrap"
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl transition-colors whitespace-nowrap"
                     >
                       {copiedLink ? (
                         <Check className="h-3.5 w-3.5 shrink-0" />
@@ -570,22 +575,22 @@ export function GoogleDriveSyncPanel({
 
                     <div className="flex items-center gap-2">
                       <div className="flex-1 min-w-0">
-                        <div className="text-[10px] uppercase tracking-wider text-blue-500">
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-500">
                           {tr(lang, 'Lub sam Kod klasy', 'Or raw Class Code')}
                         </div>
-                        <div className="font-mono text-xs text-blue-200 truncate select-all">
+                        <div className="font-mono text-xs text-slate-800 dark:text-zinc-200 truncate select-all">
                           {classLink.fileId}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void handleCopyClassCode()}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-200 bg-[#070B14] border border-blue-800 hover:border-blue-400 rounded-lg whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap shrink-0"
                       >
                         {copiedCode ? (
-                          <Check className="h-3.5 w-3.5 text-cyan-300" />
+                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5 text-blue-400" />
+                          <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
                         )}
                         {copiedCode
                           ? tr(lang, 'Skopiowano!', 'Copied!')
@@ -600,7 +605,7 @@ export function GoogleDriveSyncPanel({
                     type="button"
                     disabled={!hasToken || isBusy}
                     onClick={() => void runDirectAction('pull-class', onPullSharedClass)}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-40 rounded-xl whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl whitespace-nowrap"
                   >
                     {busyAction === 'pull-class' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -613,15 +618,15 @@ export function GoogleDriveSyncPanel({
                     type="button"
                     disabled={!hasToken || isBusy || classLink.shareRole !== 'writer'}
                     onClick={openPushClassModal}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3 py-2 text-xs font-semibold text-blue-200 bg-black border border-blue-900 hover:border-blue-500 disabled:opacity-40 rounded-xl whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 disabled:opacity-40 rounded-xl whitespace-nowrap"
                   >
-                    <CloudUpload className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+                    <CloudUpload className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
                     {tr(lang, 'Wyślij zmiany klasie', 'Push My Updates')}
                   </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[11px] text-blue-500">
+                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
                     {classLink.shareRole === 'reader'
                       ? tr(
                           lang,
@@ -637,7 +642,7 @@ export function GoogleDriveSyncPanel({
                   <button
                     type="button"
                     onClick={onLeaveSharedClass}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-rose-400 hover:text-rose-300 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400 hover:text-rose-500 whitespace-nowrap shrink-0"
                   >
                     <Unlink className="h-3.5 w-3.5" />
                     {tr(lang, 'Odłącz klasę', 'Leave Class')}
@@ -645,13 +650,13 @@ export function GoogleDriveSyncPanel({
                 </div>
               </div>
             ) : (
-              <div className="space-y-4 pt-1">
+              <div className="space-y-3.5 pt-1">
                 {/* Create Shared Class Form */}
                 <form
                   onSubmit={handleSubmitCreateClass}
-                  className="p-3.5 bg-black border border-blue-950 rounded-xl space-y-2.5"
+                  className="p-3.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2.5"
                 >
-                  <div className="text-xs font-semibold text-blue-200">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                     {tr(lang, '1. Utwórz nową klasę (jako pierwsza osoba)', '1. Create a New Shared Class')}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -660,16 +665,16 @@ export function GoogleDriveSyncPanel({
                       value={newClassName}
                       onChange={(e) => setNewClassName(e.target.value)}
                       placeholder={tr(lang, 'Nazwa klasy (np. 2B, 3A LO)...', 'Class name (e.g. 2B, Grade 10)...')}
-                      className="flex-1 min-w-[150px] px-3 py-2 text-xs bg-[#070B14] text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
+                      className="flex-1 min-w-[150px] min-h-[42px] px-3 py-2 text-xs bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
                     />
-                    <div className="flex items-center p-0.5 bg-[#070B14] border border-blue-900 rounded-lg">
+                    <div className="flex items-center p-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl">
                       <button
                         type="button"
                         onClick={() => setNewClassRole('writer')}
-                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                           newClassRole === 'writer'
-                            ? 'bg-blue-500 text-black'
-                            : 'text-blue-400 hover:text-blue-200'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
                         }`}
                       >
                         {tr(lang, 'Wszyscy edytują', 'All Edit')}
@@ -677,10 +682,10 @@ export function GoogleDriveSyncPanel({
                       <button
                         type="button"
                         onClick={() => setNewClassRole('reader')}
-                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
                           newClassRole === 'reader'
-                            ? 'bg-blue-500 text-black'
-                            : 'text-blue-400 hover:text-blue-200'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
                         }`}
                       >
                         {tr(lang, 'Tylko odczyt', 'View Only')}
@@ -690,7 +695,7 @@ export function GoogleDriveSyncPanel({
                   <button
                     type="submit"
                     disabled={!hasToken || isBusy || !newClassName.trim()}
-                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl transition-colors whitespace-nowrap"
                   >
                     <Users className="h-3.5 w-3.5" />
                     {tr(lang, 'Utwórz wspólny plik klasy na Dysku', 'Create Shared Class on Drive')}
@@ -700,9 +705,9 @@ export function GoogleDriveSyncPanel({
                 {/* Join Existing Class Form */}
                 <form
                   onSubmit={handleSubmitJoinClass}
-                  className="p-3.5 bg-black border border-blue-950 rounded-xl space-y-2.5"
+                  className="p-3.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl space-y-2.5"
                 >
-                  <div className="text-xs font-semibold text-blue-200">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                     {tr(lang, '2. Dołącz do istniejącej klasy', '2. Join an Existing Class')}
                   </div>
                   <div className="flex gap-2">
@@ -715,17 +720,17 @@ export function GoogleDriveSyncPanel({
                         'Wklej Kod klasy lub link z Dysku Google...',
                         'Paste Class Code or Google Drive link...',
                       )}
-                      className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#070B14] text-blue-200 placeholder:text-blue-500/70 border border-blue-900 rounded-lg focus:outline-none focus:border-blue-400"
+                      className="flex-1 min-w-0 min-h-[44px] px-3 py-2 text-xs font-mono bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
                     />
                     <button
                       type="submit"
                       disabled={!hasToken || isBusy || !joinCode.trim()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-blue-200 bg-[#0B1120] border border-blue-700 hover:border-blue-400 disabled:opacity-40 rounded-lg whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-800 dark:text-zinc-100 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 hover:border-blue-500 disabled:opacity-40 rounded-xl whitespace-nowrap shrink-0"
                     >
                       {busyAction === 'join-class' ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Link2 className="h-3.5 w-3.5 text-blue-400" />
+                        <Link2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       )}
                       {tr(lang, 'Dołącz', 'Join')}
                     </button>
@@ -740,16 +745,18 @@ export function GoogleDriveSyncPanel({
       {/* Explicit Custom Confirmation Modal for All Google Drive Write Actions */}
       {pendingConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label={pendingConfirm.title}
         >
-          <div className="w-full max-w-md bg-[#070B14] border border-blue-800 rounded-2xl p-6 space-y-4">
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-blue-200">{pendingConfirm.title}</h3>
-                <p className="text-xs text-blue-400 mt-1 leading-relaxed">
+                <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                  {pendingConfirm.title}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 leading-relaxed">
                   {pendingConfirm.description}
                 </p>
               </div>
@@ -758,16 +765,16 @@ export function GoogleDriveSyncPanel({
                 disabled={busyAction === 'confirm'}
                 onClick={() => setPendingConfirm(null)}
                 aria-label={tr(lang, 'Zamknij potwierdzenie', 'Close confirmation')}
-                className="p-1 text-blue-400 hover:text-blue-200 shrink-0"
+                className="p-2 text-slate-400 hover:text-slate-700 dark:text-zinc-500 dark:hover:text-zinc-200 shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <ul className="space-y-2 p-3.5 bg-black border border-blue-950 rounded-xl text-xs text-blue-300">
+            <ul className="space-y-2 p-3.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs text-slate-700 dark:text-zinc-300">
               {pendingConfirm.details.map((line, i) => (
                 <li key={i} className="flex items-start gap-2 leading-snug">
-                  <span className="text-blue-500 font-bold shrink-0">•</span>
+                  <span className="text-blue-600 dark:text-blue-400 font-bold shrink-0">•</span>
                   <span>{line}</span>
                 </li>
               ))}
@@ -778,7 +785,7 @@ export function GoogleDriveSyncPanel({
                 type="button"
                 disabled={busyAction === 'confirm'}
                 onClick={() => setPendingConfirm(null)}
-                className="px-4 py-2 text-xs font-semibold text-blue-400 hover:text-blue-200"
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 rounded-xl"
               >
                 {tr(lang, 'Anuluj', 'Cancel')}
               </button>
@@ -786,7 +793,7 @@ export function GoogleDriveSyncPanel({
                 type="button"
                 disabled={busyAction === 'confirm'}
                 onClick={() => void handleConfirmExecute()}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 text-xs font-bold text-black bg-blue-500 hover:bg-blue-400 disabled:opacity-50 rounded-xl whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-5 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-xl whitespace-nowrap"
               >
                 {busyAction === 'confirm' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {pendingConfirm.confirmLabel}
