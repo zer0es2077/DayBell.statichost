@@ -177,15 +177,21 @@ export async function fetchEncryptedLibrusFeed(feedUrl: string): Promise<Encrypt
     headers: { Accept: 'application/json' },
   });
 
-  if (res.status === 404) {
-    throw new Error('FEED_NOT_FOUND');
-  }
-  const contentType = res.headers.get('content-type') || '';
-  if (!res.ok || !contentType.includes('application/json')) {
+  if (res.status === 404 || !res.ok) {
     throw new Error('FEED_NOT_FOUND');
   }
 
-  const data = (await res.json()) as EncryptedLibrusFeed;
+  const rawText = (await res.text()).trim();
+  if (!rawText.startsWith('{')) {
+    throw new Error('FEED_NOT_FOUND');
+  }
+
+  let data: EncryptedLibrusFeed;
+  try {
+    data = JSON.parse(rawText) as EncryptedLibrusFeed;
+  } catch {
+    throw new Error('FEED_NOT_FOUND');
+  }
   if (!data || data.kind !== 'daybell-librus-encrypted-feed') {
     throw new Error('FEED_NOT_FOUND');
   }

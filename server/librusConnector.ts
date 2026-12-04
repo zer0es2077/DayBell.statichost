@@ -14,6 +14,8 @@ const ALLOWED_LIBRUS_HOSTS = new Set([
   'synergia.librus.pl',
   'api.librus.pl',
   'konto.librus.pl',
+  'portal.librus.pl',
+  'rodzina.librus.pl',
 ]);
 
 const DEFAULT_USER_AGENT =
@@ -259,6 +261,7 @@ async function fetchGatewayJson<T>(jar: ScopedCookieJar, endpoint: string): Prom
     headers: {
       Accept: 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
+      Referer: 'https://synergia.librus.pl/uczen/index',
     },
   });
   if (!response.ok) return null;
@@ -270,6 +273,15 @@ async function fetchGatewayJson<T>(jar: ScopedCookieJar, endpoint: string): Prom
   }
 }
 
+function buildLibrusBannerHeader(): string {
+  const shift20 = (str: string) =>
+    str
+      .split('')
+      .map((ch) => String.fromCharCode(ch.charCodeAt(0) + 20))
+      .join('');
+  return `${shift20(Math.random().toString())}_${shift20(Date.now().toString())}`;
+}
+
 async function authenticateLibrusSynergia(
   jar: ScopedCookieJar,
   login: string,
@@ -277,31 +289,30 @@ async function authenticateLibrusSynergia(
 ): Promise<void> {
   const authUrl =
     'https://api.librus.pl/OAuth/Authorization?client_id=46&response_type=code&scope=mydata';
+  const loginEndpoint = 'https://api.librus.pl/OAuth/Authorization?client_id=46';
 
-  // Step 1: Prime session cookies on api.librus.pl
+  // Step 1: Prime session cookies on api.librus.pl (follows 302 -> /OAuth/Authorization?client_id=46)
   await librusFetch(jar, authUrl, { method: 'GET' });
 
-  // Step 2: Submit Synergia credentials
+  // Step 2: Submit Synergia credentials with Librus's expected AJAX + x-baner headers
   const formBody = new URLSearchParams({
     action: 'login',
     login: login.trim(),
     pass: password,
   }).toString();
 
-  const { response: loginRes } = await librusFetch(
-    jar,
-    'https://api.librus.pl/OAuth/Authorization?client_id=46',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        Accept: 'application/json, text/html;q=0.9',
-        'X-Requested-With': 'XMLHttpRequest',
-        Referer: authUrl,
-      },
-      body: formBody,
+  const { response: loginRes } = await librusFetch(jar, loginEndpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'X-Requested-With': 'XMLHttpRequest',
+      Origin: 'https://api.librus.pl',
+      Referer: loginEndpoint,
+      'x-baner': buildLibrusBannerHeader(),
     },
-  );
+    body: formBody,
+  });
 
   const loginText = await loginRes.text();
   let goToUrl = 'https://api.librus.pl/OAuth/Authorization/2FA?client_id=46';
@@ -310,40 +321,58 @@ async function authenticateLibrusSynergia(
     const parsed = JSON.parse(loginText) as {
       status?: string;
       goTo?: string;
-      errors?: Array<{ message?: string } | string>;
+      errors?: Array<{ message?: string; code?: number } | string> | Record<string, unknown>;
+      actions?: Array<{ code?: string }>;
     };
-    if (parsed.status === 'error' || (Array.isArray(parsed.errors) && parsed.errors.length > 0)) {
-      const firstErr = parsed.errors?.[0];
-      const msg =
-        typeof firstErr === 'string'
-          ? firstErr
-          : firstErr?.message || 'Invalid Librus Synergia login or password.';
+    if (parsed.status === 'actionRequired') {
+      throw new Error(
+        'Librus requires you to sign in once in a regular browser to confirm terms or change your password before automated sync can run.',
+      );
+    }
+    if (
+      parsed.status === 'error' ||
+      parsed.status === 'clientRestrictionsFailed' ||
+      (Array.isArray(parsed.errors) && parsed.errors.length > 0)
+    ) {
+      let msg = 'Invalid Librus Synergia login or password.';
+      if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+        const firstErr = parsed.errors[0];
+        msg = typeof firstErr === 'string' ? firstErr : firstErr?.message || msg;
+      }
       throw new Error(`Librus login rejected: ${msg}`);
     }
     if (typeof parsed.goTo === 'string' && parsed.goTo.trim()) {
       goToUrl = new URL(parsed.goTo, 'https://api.librus.pl').toString();
     }
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Librus login rejected:')) {
+    if (
+      err instanceof Error &&
+      (err.message.startsWith('Librus login rejected:') ||
+        err.message.startsWith('Librus requires you'))
+    ) {
       throw err;
     }
-    // Check for HTML CAPTCHA or error messages
     if (/captcha|recaptcha/i.test(loginText)) {
       throw new Error(
-        'Librus requested CAPTCHA verification. Use the 1-Tap Bookmarklet in Settings > Librus Auto-Sync.',
+        'Librus requested CAPTCHA verification. Use the 1-Tap SSO Bookmarklet in Settings > Librus Auto-Sync.',
+      );
+    }
+    if (!loginRes.ok) {
+      throw new Error(
+        `Librus login failed (HTTP ${loginRes.status}). Make sure you are using your Librus Synergia login (not Konto Librus email).`,
       );
     }
   }
 
   // Step 3: Complete OAuth 2FA/grant redirect into synergia.librus.pl session
-  await librusFetch(jar, goToUrl, { method: 'GET' });
+  await librusFetch(jar, goToUrl, { method: 'GET', headers: { Referer: loginEndpoint } });
   await librusFetch(jar, 'https://synergia.librus.pl/uczen/index', { method: 'GET' });
 
   // Step 4: Verify authenticated Gateway API 2.0 session
   const me = await fetchGatewayJson<{ Me?: unknown }>(jar, 'Me');
   if (!me || !me.Me) {
     throw new Error(
-      'Could not establish a Librus Synergia session. Double-check your Synergia login/password (not Konto Librus email) or use the 1-Tap Bookmarklet if your school uses SSO.',
+      'Could not establish a Librus Synergia session after login. Double-check your Synergia login/password (not Konto Librus email) or use the 1-Tap SSO Bookmarklet if your school uses Google/Microsoft SSO.',
     );
   }
 }

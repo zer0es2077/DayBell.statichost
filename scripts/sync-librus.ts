@@ -13,11 +13,20 @@ async function main() {
   const login = process.env.LIBRUS_LOGIN?.trim() ?? '';
   const password = process.env.LIBRUS_PASSWORD ?? '';
   const passphrase = process.env.DAYBELL_SYNC_PASSPHRASE?.trim() ?? '';
+  const eventName = process.env.GITHUB_EVENT_NAME ?? '';
 
-  if (!login || !password || !passphrase) {
-    console.log(
-      '[daybell-sync] Skipping Librus sync: LIBRUS_LOGIN, LIBRUS_PASSWORD, or DAYBELL_SYNC_PASSPHRASE is not configured.',
-    );
+  const missing: string[] = [];
+  if (!login) missing.push('LIBRUS_LOGIN');
+  if (!password) missing.push('LIBRUS_PASSWORD');
+  if (!passphrase) missing.push('DAYBELL_SYNC_PASSPHRASE');
+
+  if (missing.length > 0) {
+    const msg = `[daybell-sync] Missing secrets: ${missing.join(', ')}. Make sure they are added under Repository secrets (not Environment secrets).`;
+    if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
+      console.error(msg);
+      process.exit(1);
+    }
+    console.log(`${msg} Skipping Librus sync for this code-push build.`);
     return;
   }
 
