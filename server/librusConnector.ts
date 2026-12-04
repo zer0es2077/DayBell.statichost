@@ -287,12 +287,15 @@ async function authenticateLibrusSynergia(
   login: string,
   password: string,
 ): Promise<void> {
-  const authUrl =
-    'https://api.librus.pl/OAuth/Authorization?client_id=46&response_type=code&scope=mydata';
+  const portalStartUrl = 'https://synergia.librus.pl/loguj/portalRodzina';
   const loginEndpoint = 'https://api.librus.pl/OAuth/Authorization?client_id=46';
 
-  // Step 1: Prime session cookies on api.librus.pl (follows 302 -> /OAuth/Authorization?client_id=46)
-  await librusFetch(jar, authUrl, { method: 'GET' });
+  // Step 1: Start at synergia.librus.pl/loguj/portalRodzina so Librus sets the
+  // synergia.librus.pl `oauth_state` cookie and redirects to api.librus.pl with `state=...`
+  const { finalUrl: primedUrl } = await librusFetch(jar, portalStartUrl, { method: 'GET' });
+  const postTargetUrl = primedUrl.includes('api.librus.pl/OAuth/Authorization')
+    ? primedUrl
+    : loginEndpoint;
 
   // Step 2: Submit Synergia credentials with Librus's expected AJAX + x-baner headers
   const formBody = new URLSearchParams({
@@ -301,14 +304,14 @@ async function authenticateLibrusSynergia(
     pass: password,
   }).toString();
 
-  const { response: loginRes } = await librusFetch(jar, loginEndpoint, {
+  const { response: loginRes } = await librusFetch(jar, postTargetUrl, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
       Origin: 'https://api.librus.pl',
-      Referer: loginEndpoint,
+      Referer: postTargetUrl,
       'x-baner': buildLibrusBannerHeader(),
     },
     body: formBody,
@@ -364,15 +367,44 @@ async function authenticateLibrusSynergia(
     }
   }
 
-  // Step 3: Complete OAuth 2FA/grant redirect into synergia.librus.pl session
-  await librusFetch(jar, goToUrl, { method: 'GET', headers: { Referer: loginEndpoint } });
-  await librusFetch(jar, 'https://synergia.librus.pl/uczen/index', { method: 'GET' });
+  // Step 3: Follow OAuth 2FA / Grant redirect chain back into synergia.librus.pl/loguj/portalRodzina?code=...&state=...
+  const step3 = await librusFetch(jar, goToUrl, {
+    method: 'GET',
+    headers: { Referer: postTargetUrl },
+  });
 
-  // Step 4: Verify authenticated Gateway API 2.0 session
+  // Some accounts go through an extra /OAuth/Authorization/Grant step before redirecting back to synergia.librus.pl
+  let postGrantUrl = step3.finalUrl;
+  if (postGrantUrl.includes('api.librus.pl')) {
+    const grantAttempt = await librusFetch(
+      jar,
+      'https://api.librus.pl/OAuth/Authorization/Grant?client_id=46',
+      { method: 'GET', headers: { Referer: postGrantUrl } },
+    );
+    postGrantUrl = grantAttempt.finalUrl;
+  }
+
+  // Step 4: Hit /uczen/index and verify authenticated session (Gateway API 2.0 or authenticated HTML)
+  const uczenRes = await librusFetch(jar, 'https://synergia.librus.pl/uczen/index', {
+    method: 'GET',
+    headers: { Referer: postGrantUrl },
+  });
+  const uczenHtml = await uczenRes.response.text();
+  const htmlAuthenticated =
+    uczenRes.response.ok && /wyloguj|przegladaj_plan_lekcji|terminarz/i.test(uczenHtml);
+
   const me = await fetchGatewayJson<{ Me?: unknown }>(jar, 'Me');
-  if (!me || !me.Me) {
+  if (!me?.Me && !htmlAuthenticated) {
+    const safeFinal = (() => {
+      try {
+        const u = new URL(postGrantUrl);
+        return `${u.hostname}${u.pathname}`;
+      } catch {
+        return 'unknown';
+      }
+    })();
     throw new Error(
-      'Could not establish a Librus Synergia session after login. Double-check your Synergia login/password (not Konto Librus email) or use the 1-Tap SSO Bookmarklet if your school uses Google/Microsoft SSO.',
+      `Could not establish a Librus Synergia session after login (post-grant: ${safeFinal}, uczen HTTP ${uczenRes.response.status}). Make sure your account does not have 2FA/SSO enabled, or use the 1-Tap SSO Bookmarklet.`,
     );
   }
 }
