@@ -16,6 +16,7 @@ import type { AiCatchUpDigest, AppLanguage, ExemptionKind } from '../types';
 import { tr } from '../utils/i18n';
 import { formatShortDate } from '../utils/packingEngine';
 import { parseOwnAiMessagesDigestResponse } from '../utils/messageLinker';
+import { formatRequirementBadge, getSemanticItemVisual } from '../utils/librusClassifier';
 
 interface AiCatchUpModalProps {
   open: boolean;
@@ -33,6 +34,9 @@ interface AiCatchUpModalProps {
     selectedHomeworkIndices: number[];
     selectedTaskIndices: number[];
     selectedExemptionIndices: number[];
+    skippedTestIndices?: number[];
+    skippedHomeworkIndices?: number[];
+    skippedTaskIndices?: number[];
     markProcessedRead: boolean;
   }) => void;
 }
@@ -192,6 +196,16 @@ export function AiCatchUpModal({
     selectedTaskIndices.length +
     selectedExemptionIndices.length;
 
+  const skippedTestIndices = activeDigest
+    ? activeDigest.tests.map((t, i) => ({ t, i })).filter(({ t, i }) => t.isOptional && !checkedTests[i]).map(({ i }) => i)
+    : [];
+  const skippedHomeworkIndices = activeDigest
+    ? activeDigest.homework.map((h, i) => ({ h, i })).filter(({ h, i }) => h.isOptional && !checkedHomework[i]).map(({ i }) => i)
+    : [];
+  const skippedTaskIndices = activeDigest
+    ? activeDigest.tasks.map((t, i) => ({ t, i })).filter(({ t, i }) => t.isOptional && !checkedTasks[i]).map(({ i }) => i)
+    : [];
+
   const handleCommit = () => {
     if (!activeDigest) return;
     onCommitDigest({
@@ -200,6 +214,9 @@ export function AiCatchUpModal({
       selectedHomeworkIndices,
       selectedTaskIndices,
       selectedExemptionIndices,
+      skippedTestIndices,
+      skippedHomeworkIndices,
+      skippedTaskIndices,
       markProcessedRead: markRead && pendingMessageIds.length > 0,
     });
     onClose();
@@ -384,30 +401,40 @@ export function AiCatchUpModal({
                       <div className="border border-slate-200 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800 overflow-hidden">
                         {activeDigest.tests.map((test, idx) => {
                           const checked = Boolean(checkedTests[idx]);
+                          const vis = getSemanticItemVisual('exam', lang);
+                          const req = formatRequirementBadge(Boolean(test.isOptional), lang);
                           return (
-                            <button
+                            <div
                               key={idx}
-                              type="button"
-                              disabled={isReadOnlyView}
-                              onClick={() =>
-                                setCheckedTests((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                              }
-                              className="w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/50 disabled:hover:bg-white dark:disabled:hover:bg-zinc-900 transition-colors"
+                              className={`w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 ${vis.leftBorderClass}`}
                             >
                               {!isReadOnlyView && (
-                                <span
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCheckedTests((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                  }
                                   className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
                                     checked
                                       ? 'bg-blue-600 border-blue-600 text-white'
                                       : 'border-slate-300 dark:border-zinc-600'
                                   }`}
+                                  aria-label={tr(lang, 'Uwzględnij sprawdzian', 'Toggle exam')}
                                 >
                                   {checked && <Check className="h-3 w-3 stroke-[3]" />}
-                                </span>
+                                </button>
                               )}
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="font-mono text-xs tabular-nums text-rose-600 dark:text-rose-400">
-                                  {formatShortDate(test.date, lang)} · {test.category}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${vis.tagClass}`}>
+                                    {vis.label}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${req.className}`}>
+                                    {req.label}
+                                  </span>
+                                  <span className="font-mono text-xs tabular-nums text-rose-600 dark:text-rose-400">
+                                    {formatShortDate(test.date, lang)} · {test.category}
+                                  </span>
                                 </div>
                                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                                   {test.subject}: {test.title}
@@ -417,8 +444,34 @@ export function AiCatchUpModal({
                                     {test.description}
                                   </div>
                                 )}
+                                {!isReadOnlyView && test.isOptional && (
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedTests((prev) => ({ ...prev, [idx]: true }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        checked
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Tak, robię', 'Yes, do it')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedTests((prev) => ({ ...prev, [idx]: false }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        !checked
+                                          ? 'bg-slate-700 dark:bg-zinc-200 text-white dark:text-zinc-900'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Pomiń', 'Skip')}
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                            </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -435,41 +488,77 @@ export function AiCatchUpModal({
                       <div className="border border-slate-200 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800 overflow-hidden">
                         {activeDigest.homework.map((hw, idx) => {
                           const checked = Boolean(checkedHomework[idx]);
+                          const vis = getSemanticItemVisual('homework', lang);
+                          const req = formatRequirementBadge(Boolean(hw.isOptional), lang);
                           return (
-                            <button
+                            <div
                               key={idx}
-                              type="button"
-                              disabled={isReadOnlyView}
-                              onClick={() =>
-                                setCheckedHomework((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                              }
-                              className="w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/50 disabled:hover:bg-white dark:disabled:hover:bg-zinc-900 transition-colors"
+                              className={`w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 ${vis.leftBorderClass}`}
                             >
                               {!isReadOnlyView && (
-                                <span
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCheckedHomework((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                  }
                                   className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
                                     checked
                                       ? 'bg-blue-600 border-blue-600 text-white'
                                       : 'border-slate-300 dark:border-zinc-600'
                                   }`}
+                                  aria-label={tr(lang, 'Uwzględnij pracę domową', 'Toggle homework')}
                                 >
                                   {checked && <Check className="h-3 w-3 stroke-[3]" />}
-                                </span>
+                                </button>
                               )}
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
-                                  {formatShortDate(hw.dueDate, lang)} · {hw.subject}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${vis.tagClass}`}>
+                                    {vis.label}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${req.className}`}>
+                                    {req.label}
+                                  </span>
+                                  <span className="font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
+                                    {formatShortDate(hw.dueDate, lang)} · {hw.subject}
+                                  </span>
                                 </div>
                                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                                   {hw.title}
                                 </div>
                                 {hw.neededSupplies.length > 0 && (
-                                  <div className="text-xs text-blue-600 dark:text-blue-400">
+                                  <div className="text-xs text-emerald-700 dark:text-emerald-400">
                                     {tr(lang, 'Spakować:', 'Pack:')} {hw.neededSupplies.join(', ')}
                                   </div>
                                 )}
+                                {!isReadOnlyView && hw.isOptional && (
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedHomework((prev) => ({ ...prev, [idx]: true }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        checked
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Tak, robię', 'Yes, do it')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedHomework((prev) => ({ ...prev, [idx]: false }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        !checked
+                                          ? 'bg-slate-700 dark:bg-zinc-200 text-white dark:text-zinc-900'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Pomiń', 'Skip')}
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                            </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -486,35 +575,45 @@ export function AiCatchUpModal({
                       <div className="border border-slate-200 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800 overflow-hidden">
                         {activeDigest.tasks.map((task, idx) => {
                           const checked = Boolean(checkedTasks[idx]);
+                          const vis = getSemanticItemVisual('task', lang);
+                          const req = formatRequirementBadge(Boolean(task.isOptional), lang);
                           return (
-                            <button
+                            <div
                               key={idx}
-                              type="button"
-                              disabled={isReadOnlyView}
-                              onClick={() =>
-                                setCheckedTasks((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                              }
-                              className="w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/50 disabled:hover:bg-white dark:disabled:hover:bg-zinc-900 transition-colors"
+                              className={`w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 ${vis.leftBorderClass}`}
                             >
                               {!isReadOnlyView && (
-                                <span
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCheckedTasks((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                                  }
                                   className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
                                     checked
                                       ? 'bg-blue-600 border-blue-600 text-white'
                                       : 'border-slate-300 dark:border-zinc-600'
                                   }`}
+                                  aria-label={tr(lang, 'Uwzględnij zadanie', 'Toggle task')}
                                 >
                                   {checked && <Check className="h-3 w-3 stroke-[3]" />}
-                                </span>
+                                </button>
                               )}
-                              <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400">
-                                  {formatShortDate(task.deadlineDate, lang)}
-                                  {task.priority === 'urgent' && (
-                                    <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                                      {' '}· {tr(lang, 'Pilne', 'Urgent')}
-                                    </span>
-                                  )}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${vis.tagClass}`}>
+                                    {vis.label}
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${req.className}`}>
+                                    {req.label}
+                                  </span>
+                                  <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400">
+                                    {formatShortDate(task.deadlineDate, lang)}
+                                    {task.priority === 'urgent' && (
+                                      <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                        {' '}· {tr(lang, 'Pilne', 'Urgent')}
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
                                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                                   {task.title}
@@ -524,8 +623,34 @@ export function AiCatchUpModal({
                                     {task.notes}
                                   </div>
                                 )}
+                                {!isReadOnlyView && task.isOptional && (
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedTasks((prev) => ({ ...prev, [idx]: true }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        checked
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Tak, robię', 'Yes, do it')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCheckedTasks((prev) => ({ ...prev, [idx]: false }))}
+                                      className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-bold ${
+                                        !checked
+                                          ? 'bg-slate-700 dark:bg-zinc-200 text-white dark:text-zinc-900'
+                                          : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                                      }`}
+                                    >
+                                      {tr(lang, 'Pomiń', 'Skip')}
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                            </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -535,13 +660,14 @@ export function AiCatchUpModal({
                   {/* Exemptions / Schedule Changes */}
                   {activeDigest.exemptions.length > 0 && (
                     <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-600 dark:text-orange-400">
                         <ListChecks className="h-3.5 w-3.5" />
                         <span>{tr(lang, 'Zmiany w planie i plecaku', 'Schedule & Packing Updates')}</span>
                       </div>
                       <div className="border border-slate-200 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800 overflow-hidden">
                         {activeDigest.exemptions.map((ex, idx) => {
                           const checked = Boolean(checkedExemptions[idx]);
+                          const vis = getSemanticItemVisual('exemption', lang);
                           return (
                             <button
                               key={idx}
@@ -550,7 +676,7 @@ export function AiCatchUpModal({
                               onClick={() =>
                                 setCheckedExemptions((prev) => ({ ...prev, [idx]: !prev[idx] }))
                               }
-                              className="w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/50 disabled:hover:bg-white dark:disabled:hover:bg-zinc-900 transition-colors"
+                              className={`w-full px-3.5 py-3 min-h-[52px] flex items-start gap-3 text-left bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800/50 disabled:hover:bg-white dark:disabled:hover:bg-zinc-900 transition-colors ${vis.leftBorderClass}`}
                             >
                               {!isReadOnlyView && (
                                 <span
@@ -564,7 +690,7 @@ export function AiCatchUpModal({
                                 </span>
                               )}
                               <div className="min-w-0 flex-1 space-y-0.5">
-                                <div className="font-mono text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
+                                <div className="font-mono text-xs tabular-nums text-orange-600 dark:text-orange-400">
                                   {formatShortDate(ex.date, lang)} · {exemptionKindLabel(ex.kind, lang)}
                                   {ex.customDismissalTime ? ` (${ex.customDismissalTime})` : ''}
                                 </div>

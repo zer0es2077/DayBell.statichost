@@ -4,10 +4,12 @@ import type {
   HomeworkItem,
   LessonSlot,
   LibrusSyncPayload,
+  OneOffTask,
   ScheduleExemption,
   SchoolMessage,
   SchoolTest,
 } from '../src/types.ts';
+import { classifyLibrusEntry } from '../src/utils/librusClassifier.ts';
 
 // Strict SSRF allowlist: outbound requests may ONLY contact official Librus Synergia hosts over HTTPS
 const ALLOWED_LIBRUS_HOSTS = new Set([
@@ -892,10 +894,13 @@ export async function fetchLibrusSyncPayload(
     }
   }
 
-  // Split Gateway /HomeWorks into upcoming Tests/Quizzes vs Homework items
+  // Classify Gateway /HomeWorks (Terminarz) into 5 distinct semantic buckets:
+  // exam | homework | task | exemption | notice, plus Mandatory vs Optional detection
   const cutoffPastYmd = addDaysYmd(todayYmd, -3);
   const tests: SchoolTest[] = [];
   const homework: HomeworkItem[] = [];
+  const oneOffTasks: OneOffTask[] = [];
+  const messages: SchoolMessage[] = [];
 
   for (const item of hwRes?.HomeWorks ?? []) {
     const dueDate = typeof item.Date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.Date) ? item.Date : '';
@@ -911,20 +916,27 @@ export async function fetchLibrusSyncPayload(
     const title = content ? content.slice(0, 120) : `${categoryName} — ${subject}`;
     const rawId = item.Id !== undefined ? String(item.Id) : `${dueDate}-${slug(subject)}-${slug(title)}`;
 
-    if (isTestCategory(categoryName, content)) {
+    const cls = classifyLibrusEntry({ categoryName, title, content });
+    const mergedSupplies = Array.from(
+      new Set([...extractSuppliesFromText(content), ...cls.neededSupplies]),
+    );
+
+    if (cls.kind === 'exam') {
       const externalId = `librus-test-${rawId}`;
       tests.push({
         id: externalId,
         externalId,
         date: dueDate,
         subject,
-        category: categoryName || 'Sprawdzian',
+        category: cls.examCategory || categoryName || 'Sprawdzian',
         title,
         description: content || title,
         teacher,
         source: 'librus-import',
+        isOptional: cls.isOptional,
+        optionalDecision: cls.isOptional ? 'pending' : undefined,
       });
-    } else {
+    } else if (cls.kind === 'homework') {
       const externalId = `librus-hw-${rawId}`;
       homework.push({
         id: externalId,
@@ -933,15 +945,57 @@ export async function fetchLibrusSyncPayload(
         dueDate,
         title,
         notes: content.length > 120 ? content : undefined,
-        neededSupplies: extractSuppliesFromText(content),
+        neededSupplies: mergedSupplies,
         completed: false,
+        source: 'import',
+        isOptional: cls.isOptional,
+        optionalDecision: cls.isOptional ? 'pending' : undefined,
+      });
+    } else if (cls.kind === 'task') {
+      const externalId = `librus-task-${rawId}`;
+      oneOffTasks.push({
+        id: externalId,
+        externalId,
+        title: subject !== 'Szkoła' ? `${subject}: ${title}` : title,
+        notes: mergedSupplies.length > 0 ? mergedSupplies.join(', ') : content.length > 120 ? content : undefined,
+        priority: 'normal',
+        location: 'anywhere',
+        deadlineDate: dueDate,
+        targetDate: dueDate,
+        completed: false,
+        isOptional: cls.isOptional,
+        optionalDecision: cls.isOptional ? 'pending' : undefined,
+      });
+    } else if (cls.kind === 'exemption') {
+      const externalId = `librus-calex-${rawId}`;
+      if (!exemptions.some((e) => e.externalId === externalId)) {
+        exemptions.push({
+          id: externalId,
+          externalId,
+          date: dueDate,
+          kind: cls.exemptionKind || 'skip-subject',
+          subject: subject !== 'Szkoła' ? subject : undefined,
+          reason: title,
+        });
+      }
+    } else {
+      const externalId = `librus-calnotice-${rawId}`;
+      messages.push({
+        id: externalId,
+        externalId,
+        kind: 'announcement',
+        channel: 'librus',
+        title: subject !== 'Szkoła' ? `${categoryName} (${subject}): ${title}` : title,
+        author: teacher || 'Librus Terminarz',
+        date: dueDate,
+        body: content || title,
+        unread: true,
         source: 'import',
       });
     }
   }
 
   // SchoolNotices + scraped inbox messages
-  const messages: SchoolMessage[] = [];
   for (const notice of (noticesRes?.SchoolNotices ?? []).slice(0, 25)) {
     const title = stripHtmlToPlainText(notice.Subject || '');
     const body = stripHtmlPreservingLines(notice.Content || '').slice(0, 6000);
@@ -994,6 +1048,7 @@ export async function fetchLibrusSyncPayload(
     exemptions,
     tests,
     homework,
+    oneOffTasks,
     messages,
   };
 }

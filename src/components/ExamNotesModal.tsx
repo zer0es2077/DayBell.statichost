@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { CloudUpload, FileText, Plus, Trash2, Users, X } from 'lucide-react';
-import type { AppLanguage, SchoolTest, SharedClassLink } from '../types';
+import { CloudUpload, FileText, Plus, QrCode, Trash2, Users, X } from 'lucide-react';
+import type { AppLanguage, SchoolTest, SharedClassLink, SharedPackPayload } from '../types';
 import { tr } from '../utils/i18n';
 import { formatShortDate } from '../utils/packingEngine';
 
@@ -11,6 +11,7 @@ interface ExamNotesModalProps {
   onAddNote: (testId: string, text: string) => void;
   onDeleteNote: (testId: string, noteId: string) => void;
   onOpenSyncPanel: () => void;
+  onSharePack?: (payload: SharedPackPayload) => void;
   onClose: () => void;
 }
 
@@ -36,6 +37,7 @@ export function ExamNotesModal({
   onAddNote,
   onDeleteNote,
   onOpenSyncPanel,
+  onSharePack,
   onClose,
 }: ExamNotesModalProps) {
   const [draft, setDraft] = useState('');
@@ -89,14 +91,41 @@ export function ExamNotesModal({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={tr(lang, 'Zamknij notatki', 'Close notes')}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl shrink-0"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onSharePack && (
+              <button
+                type="button"
+                onClick={() => {
+                  const packedNotes = notes.map((n) => n.text);
+                  if (packedNotes.length === 0 && test.description?.trim()) {
+                    packedNotes.push(test.description.trim());
+                  }
+                  onSharePack({
+                    v: 1,
+                    kind: 'exam-notes',
+                    subject: test.subject,
+                    title: test.title,
+                    date: test.date,
+                    category: test.category,
+                    notes: packedNotes.length > 0 ? packedNotes : [test.title],
+                  });
+                }}
+                aria-label={tr(lang, 'Udostępnij przez kod QR', 'Share via QR code')}
+                className="min-h-[40px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-400 border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/40 hover:bg-sky-100 dark:hover:bg-sky-950/70 rounded-xl transition-colors"
+              >
+                <QrCode className="h-4 w-4" />
+                <span className="hidden sm:inline">{tr(lang, 'QR', 'QR')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={tr(lang, 'Zamknij notatki', 'Close notes')}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl shrink-0"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Notes List */}

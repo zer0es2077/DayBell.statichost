@@ -40,6 +40,7 @@ import {
 import type { OwnerPinState } from './HomeImportPage';
 import { LibrusAutoSyncPanel } from './LibrusAutoSyncPanel';
 import { DiscordSyncPanel } from './DiscordSyncPanel';
+import { PWAInstallButton } from './PWAInstallButton';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
 import type { LibrusServerStatus } from '../services/librusAutoSync';
 import type {
@@ -270,6 +271,9 @@ export function SettingsPage({
             )}
           </p>
         </div>
+
+        {/* PWA Offline Install Card (auto-hides when already installed in standalone mode) */}
+        <PWAInstallButton lang={lang} variant="card" />
 
         {/* Section 1: Appearance & Language + Quick Tools */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

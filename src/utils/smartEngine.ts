@@ -13,6 +13,7 @@ import type {
   SmartRule,
 } from '../types';
 import { tr } from './i18n';
+import { isSkippedOptional } from './librusClassifier';
 import {
   addDaysYmd,
   daysBetweenYmd,
@@ -297,7 +298,7 @@ export function evaluateSmartRules(params: {
 
     // triggerKind === 'on-homework': match incomplete upcoming homework
     const matchingHw = homework.filter((hw) => {
-      if (hw.completed) return false;
+      if (hw.completed || isSkippedOptional(hw)) return false;
       if (daysBetweenYmd(todayYmd, hw.dueDate) < 0) return false;
       if (!subjectMatches(hw.subject, rule.subjectMatch)) return false;
       if (rule.requireSupplies && hw.neededSupplies.length === 0) return false;
@@ -688,7 +689,7 @@ export function buildScheduledNotifications(params: {
   }
 
   for (const task of oneOffTasks) {
-    if (task.completed) continue;
+    if (task.completed || isSkippedOptional(task)) continue;
     const id = `notif-oneoff-${task.id}`;
     if (dismissedIds[id]) continue;
     const locLabel =
@@ -724,6 +725,7 @@ export function buildScheduledNotifications(params: {
   }
 
   for (const test of classifiedTests) {
+    if (isSkippedOptional(test)) continue;
     if (test.bucket !== 'advance-window' && test.bucket !== 'imminent') continue;
     const id = `notif-test-${test.id}`;
     if (dismissedIds[id]) continue;
@@ -838,6 +840,7 @@ export function buildMomentByMomentDay(params: {
   // Phase 2: At School (urgent school-constrained tasks + lessons + tests today)
   const schoolOneOffs = oneOffTasks.filter(
     (t) =>
+      !isSkippedOptional(t) &&
       t.location === 'at-school' &&
       (t.targetDate === date ||
         (!t.completed &&
@@ -862,7 +865,7 @@ export function buildMomentByMomentDay(params: {
     });
   }
 
-  const todayTests = tests.filter((t) => t.date === date);
+  const todayTests = tests.filter((t) => !isSkippedOptional(t) && t.date === date);
   for (const t of todayTests) {
     entries.push({
       id: `tl-test-${t.id}`,
@@ -904,7 +907,7 @@ export function buildMomentByMomentDay(params: {
   }
 
   const afterSchoolOneOffs = oneOffTasks.filter(
-    (t) => t.location === 'after-school' && t.targetDate === date,
+    (t) => !isSkippedOptional(t) && t.location === 'after-school' && t.targetDate === date,
   );
   for (const task of afterSchoolOneOffs) {
     entries.push({
@@ -923,6 +926,7 @@ export function buildMomentByMomentDay(params: {
 
   // Phase 4: Afternoon & Evening (homework due tomorrow/soon, home tasks, tomorrow pack prep)
   const eveningHw = homework.filter((hw) => {
+    if (isSkippedOptional(hw)) return false;
     const diff = daysBetweenYmd(date, hw.dueDate);
     return diff >= 0 && diff <= 2;
   });
@@ -950,7 +954,7 @@ export function buildMomentByMomentDay(params: {
   }
 
   const homeOneOffs = oneOffTasks.filter(
-    (t) => (t.location === 'at-home' || t.location === 'anywhere') && t.targetDate === date,
+    (t) => !isSkippedOptional(t) && (t.location === 'at-home' || t.location === 'anywhere') && t.targetDate === date,
   );
   for (const task of homeOneOffs) {
     entries.push({

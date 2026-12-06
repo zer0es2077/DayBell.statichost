@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } fr
 import {
   Backpack,
   Bell,
+  BookOpenCheck,
   CalendarCheck2,
   CalendarDays,
   Loader2,
@@ -20,12 +21,17 @@ import { CalendarPage, type ScheduleSubView } from './components/CalendarPage';
 import { ExamNotesModal } from './components/ExamNotesModal';
 import type { OwnerPinState } from './components/HomeImportPage';
 import { ImportModal } from './components/ImportModal';
+import { ImportReviewModal } from './components/ImportReviewModal';
 import { MessagesView } from './components/MessagesView';
 import { MomentShortsPage } from './components/MomentShortsPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuestCaptureModal, type QuestCaptureTab } from './components/QuestCaptureModal';
 import { QuickActionSheet } from './components/QuickActionSheet';
 import { QuickCaptureBar } from './components/QuickCaptureBar';
 import { SettingsPage } from './components/SettingsPage';
+import { SharePackModal } from './components/SharePackModal';
+import { StudyHubPage, type StudySubTab } from './components/StudyHubPage';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
 import type { WizardKind } from './components/StepAddWizard';
 import { createExampleSchoolWeek } from './data/sampleSchedule';
@@ -78,31 +84,46 @@ import type {
   AiCatchUpDigest,
   AppLanguage,
   AppNotification,
+  AttendanceSubjectRecord,
+  CustomFormula,
   CustomPackingItem,
+  DailyHabit,
   DayOfWeek,
   DerivedSmartTask,
   DigestAnalysis,
   DiscordSyncSettings,
   ExamSharedNote,
+  ExamSyllabusTopic,
+  FlashcardDeck,
+  FocusLaunchContext,
+  FocusSessionLog,
   GoogleSchoolSyncSettings,
+  GradeEntry,
   HomeworkItem,
+  MajorExamProfile,
   MessageConvertDraft,
+  MistakeLogEntry,
   ImportBatchResult,
   LessonSlot,
   LibrusSyncDiffSummary,
   LibrusSyncPayload,
   LibrusSyncSettings,
   LibrusWorkspaceData,
+  OptionalDecision,
   ParsedCommandIntent,
   PersonalSyncPayload,
   SchoolMessage,
+  SchoolProject,
   SchoolTest,
   SharedClassLink,
   SharedClassPayload,
+  SharedPackPayload,
   SmartRule,
   StudyPlan,
   SubjectKit,
+  SubjectNote,
   UserSettings,
+  WeeklyReviewEntry,
 } from './types';
 import { tr } from './utils/i18n';
 import { formatSyncDiffSummary, smartMergeLibrusSync } from './utils/librusSmartMerge';
@@ -127,8 +148,9 @@ import {
   evaluateSmartRules,
   findNextSubjectDate,
 } from './utils/smartEngine';
+import { decodeSharedPackFromHash } from './utils/studyEngines';
 
-type PageIndex = 0 | 1 | 2 | 3;
+type PageIndex = 0 | 1 | 2 | 3 | 4;
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'pl',
@@ -196,7 +218,7 @@ export default function App() {
   const [todayYmd, setTodayYmd] = useState<string>(() => getTodayYmd());
   const defaultWeekStart = useMemo(() => getMondayYmd(todayYmd), [todayYmd]);
 
-  // 0: Today (clean timeline), 1: Schedule (Week/Month/Upcoming), 2: Bag, 3: Settings
+  // 0: Today, 1: Schedule, 2: Study, 3: Bag, 4: Settings
   const savedNav = useMemo(() => {
     const raw = readStorage<{
       activePage?: number;
@@ -206,7 +228,12 @@ export default function App() {
     } | null>('daybell_nav_state_v1', null);
     const today = getTodayYmd();
     const page: PageIndex =
-      raw && (raw.activePage === 0 || raw.activePage === 1 || raw.activePage === 2 || raw.activePage === 3)
+      raw &&
+      (raw.activePage === 0 ||
+        raw.activePage === 1 ||
+        raw.activePage === 2 ||
+        raw.activePage === 3 ||
+        raw.activePage === 4)
         ? raw.activePage
         : 0;
     const restoredFeedDate =
@@ -227,6 +254,10 @@ export default function App() {
   const [activePage, setActivePage] = useState<PageIndex>(savedNav.page);
   const [feedDate, setFeedDate] = useState<string>(savedNav.restoredFeedDate);
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>(savedNav.subView);
+  const [studySubTab, setStudySubTab] = useState<StudySubTab>('focus');
+  const [focusLaunchContext, setFocusLaunchContext] = useState<FocusLaunchContext | null>(null);
+  const [sharePackPayload, setSharePackPayload] = useState<SharedPackPayload | null>(null);
+  const [incomingSharePack, setIncomingSharePack] = useState<SharedPackPayload | null>(null);
   const [scheduleOpenLessonComposer, setScheduleOpenLessonComposer] = useState(false);
   const [scheduleNavSeq, setScheduleNavSeq] = useState(0);
   const [settingsOpenLibrusSync, setSettingsOpenLibrusSync] = useState(false);
@@ -434,6 +465,12 @@ export default function App() {
   const [librusSyncError, setLibrusSyncError] = useState<string | null>(null);
   const [librusLastDiff, setLibrusLastDiff] = useState<LibrusSyncDiffSummary | null>(null);
   const [recentSyncDiff, setRecentSyncDiff] = useState<LibrusSyncDiffSummary | null>(null);
+  const [pendingLibrusReview, setPendingLibrusReview] = useState<{
+    payload: LibrusSyncPayload;
+    batch: ImportBatchResult;
+    sourceLabel: string;
+    payloadHash: string;
+  } | null>(null);
   const [discordServerStatus, setDiscordServerStatus] = useState<DiscordServerStatus>({
     available: false,
     configured: false,
@@ -488,13 +525,13 @@ export default function App() {
   }, []);
 
   const openSyncPanel = useCallback(() => {
-    setActivePage(3);
+    setActivePage(4);
   }, []);
 
   const openLibrusAutoSyncSettings = useCallback(() => {
     setSettingsOpenLibrusSync(true);
     setSettingsNavSeq((n) => n + 1);
-    setActivePage(3);
+    setActivePage(4);
   }, []);
 
   const openLessonComposerInSchedule = useCallback(() => {
@@ -509,6 +546,23 @@ export default function App() {
     setScheduleOpenLessonComposer(false);
     setScheduleNavSeq((n) => n + 1);
     setActivePage(1);
+  }, []);
+
+  // Listen for serverless #share=... QR / Link Study Packs
+  useEffect(() => {
+    const checkHash = async () => {
+      if (!window.location.hash.includes('#share=')) return;
+      const decoded = await decodeSharedPackFromHash(window.location.hash);
+      if (decoded) {
+        setIncomingSharePack(decoded);
+      }
+    };
+    void checkHash();
+    const onHashChange = () => {
+      void checkHash();
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   // Detect ?class=<driveFileId>&name=<className> share invite link on initial load
@@ -1113,6 +1167,9 @@ export default function App() {
       selectedHomeworkIndices: number[];
       selectedTaskIndices: number[];
       selectedExemptionIndices: number[];
+      skippedTestIndices?: number[];
+      skippedHomeworkIndices?: number[];
+      skippedTaskIndices?: number[];
       markProcessedRead: boolean;
     }) => {
       const {
@@ -1121,6 +1178,9 @@ export default function App() {
         selectedHomeworkIndices,
         selectedTaskIndices,
         selectedExemptionIndices,
+        skippedTestIndices = [],
+        skippedHomeworkIndices = [],
+        skippedTaskIndices = [],
         markProcessedRead,
       } = payload;
 
@@ -1139,13 +1199,17 @@ export default function App() {
         const existingTestKeys = new Set(
           nextTests.map((t) => `${t.date}|${normKey(t.subject)}|${normKey(t.title).slice(0, 50)}`),
         );
-        selectedTestIndices.forEach((idx, offset) => {
+        const testEntries = [
+          ...selectedTestIndices.map((idx) => ({ idx, skipped: false })),
+          ...skippedTestIndices.map((idx) => ({ idx, skipped: true })),
+        ];
+        testEntries.forEach(({ idx, skipped }, offset) => {
           const draft = incomingDigest.tests[idx];
           if (!draft) return;
           const key = `${draft.date}|${normKey(draft.subject)}|${normKey(draft.title).slice(0, 50)}`;
           if (existingTestKeys.has(key)) return;
           existingTestKeys.add(key);
-          addedTests += 1;
+          if (!skipped) addedTests += 1;
           nextTests.push({
             id: `ai-digest-test-${nowStamp}-${offset}`,
             date: draft.date,
@@ -1155,6 +1219,8 @@ export default function App() {
             description: draft.description || draft.title,
             teacher: '',
             source: 'ai-message',
+            isOptional: Boolean(draft.isOptional),
+            optionalDecision: draft.isOptional ? (skipped ? 'skipped' : 'accepted') : undefined,
           });
         });
 
@@ -1162,13 +1228,17 @@ export default function App() {
         const existingHwKeys = new Set(
           nextHomework.map((h) => `${h.dueDate}|${normKey(h.subject)}|${normKey(h.title).slice(0, 50)}`),
         );
-        selectedHomeworkIndices.forEach((idx, offset) => {
+        const hwEntries = [
+          ...selectedHomeworkIndices.map((idx) => ({ idx, skipped: false })),
+          ...skippedHomeworkIndices.map((idx) => ({ idx, skipped: true })),
+        ];
+        hwEntries.forEach(({ idx, skipped }, offset) => {
           const draft = incomingDigest.homework[idx];
           if (!draft) return;
           const key = `${draft.dueDate}|${normKey(draft.subject)}|${normKey(draft.title).slice(0, 50)}`;
           if (existingHwKeys.has(key)) return;
           existingHwKeys.add(key);
-          addedHomework += 1;
+          if (!skipped) addedHomework += 1;
           nextHomework.unshift({
             id: `ai-digest-hw-${nowStamp}-${offset}`,
             subject: draft.subject,
@@ -1178,6 +1248,8 @@ export default function App() {
             neededSupplies: draft.neededSupplies ?? [],
             completed: false,
             source: 'ai-command',
+            isOptional: Boolean(draft.isOptional),
+            optionalDecision: draft.isOptional ? (skipped ? 'skipped' : 'accepted') : undefined,
           });
         });
 
@@ -1185,13 +1257,17 @@ export default function App() {
         const existingTaskKeys = new Set(
           nextTasks.map((t) => `${t.deadlineDate}|${normKey(t.title).slice(0, 50)}`),
         );
-        selectedTaskIndices.forEach((idx, offset) => {
+        const taskEntries = [
+          ...selectedTaskIndices.map((idx) => ({ idx, skipped: false })),
+          ...skippedTaskIndices.map((idx) => ({ idx, skipped: true })),
+        ];
+        taskEntries.forEach(({ idx, skipped }, offset) => {
           const draft = incomingDigest.tasks[idx];
           if (!draft) return;
           const key = `${draft.deadlineDate}|${normKey(draft.title).slice(0, 50)}`;
           if (existingTaskKeys.has(key)) return;
           existingTaskKeys.add(key);
-          addedTasks += 1;
+          if (!skipped) addedTasks += 1;
           nextTasks.unshift({
             id: `ai-digest-task-${nowStamp}-${offset}`,
             title: draft.title,
@@ -1203,6 +1279,8 @@ export default function App() {
             targetDate: draft.targetDate,
             completed: false,
             naturalSource: 'Own-AI Catch-Up',
+            isOptional: Boolean(draft.isOptional),
+            optionalDecision: draft.isOptional ? (skipped ? 'skipped' : 'accepted') : undefined,
           });
         });
 
@@ -1443,20 +1521,8 @@ export default function App() {
     showToast,
   ]);
 
-  const applyLibrusSyncPayload = useCallback(
-    async (payload: LibrusSyncPayload, options: { silent?: boolean } = {}) => {
-      const payloadHash = await computePayloadHash(payload);
-      if (
-        options.silent &&
-        librusSyncSettings.lastPayloadHash &&
-        payloadHash === librusSyncSettings.lastPayloadHash
-      ) {
-        handleUpdateLibrusSyncSettings({
-          lastSyncedAt: payload.syncedAt || new Date().toISOString(),
-        });
-        return;
-      }
-
+  const commitLibrusSyncPayload = useCallback(
+    (payload: LibrusSyncPayload, payloadHash: string, silent: boolean) => {
       const merged = smartMergeLibrusSync({
         currentWorkspace: workspaceRef.current,
         payload,
@@ -1496,7 +1562,7 @@ export default function App() {
             `${subjects} — updated your timeline and Bag checklist automatically.`,
           ),
         );
-      } else if (!options.silent || merged.diff.totalChanges > 0) {
+      } else if (!silent || merged.diff.totalChanges > 0) {
         showToast(
           tr(lang, 'Zsynchronizowano z Librus', 'Synced from Librus'),
           formatSyncDiffSummary(merged.diff, lang),
@@ -1504,7 +1570,6 @@ export default function App() {
       }
     },
     [
-      librusSyncSettings.lastPayloadHash,
       librusSyncSettings.scope,
       defaultWeekStart,
       lang,
@@ -1512,6 +1577,63 @@ export default function App() {
       handleUpdateLibrusSyncSettings,
       fireBrowserOrInAppAlert,
       showToast,
+    ],
+  );
+
+  const applyLibrusSyncPayload = useCallback(
+    async (payload: LibrusSyncPayload, options: { silent?: boolean } = {}) => {
+      const payloadHash = await computePayloadHash(payload);
+      if (
+        options.silent &&
+        librusSyncSettings.lastPayloadHash &&
+        payloadHash === librusSyncSettings.lastPayloadHash
+      ) {
+        handleUpdateLibrusSyncSettings({
+          lastSyncedAt: payload.syncedAt || new Date().toISOString(),
+        });
+        return;
+      }
+
+      const reviewItemCount =
+        payload.tests.length +
+        payload.homework.length +
+        (payload.oneOffTasks?.length ?? 0) +
+        payload.exemptions.length +
+        payload.messages.length;
+
+      // On manual sync (Live Server, Bookmarklet, manual Encrypted Feed pull), open Interactive Review
+      // so the student can reclassify items and decide Mandatory vs Optional before saving.
+      if (!options.silent && reviewItemCount > 0) {
+        const sourceLabel =
+          payload.source === 'server-live'
+            ? tr(lang, 'Librus Sync (na żywo)', 'Librus Live Sync')
+            : payload.source === 'bookmarklet'
+              ? tr(lang, 'Librus Zakładka SSO', 'Librus Bookmarklet')
+              : tr(lang, 'Librus Auto-Sync', 'Librus Auto-Sync');
+        setPendingLibrusReview({
+          payload,
+          payloadHash,
+          sourceLabel,
+          batch: {
+            lessons: payload.lessons,
+            tests: payload.tests,
+            homework: payload.homework,
+            oneOffTasks: payload.oneOffTasks ?? [],
+            exemptions: payload.exemptions,
+            messages: payload.messages,
+            summary: '',
+          },
+        });
+        return;
+      }
+
+      commitLibrusSyncPayload(payload, payloadHash, Boolean(options.silent));
+    },
+    [
+      librusSyncSettings.lastPayloadHash,
+      handleUpdateLibrusSyncSettings,
+      lang,
+      commitLibrusSyncPayload,
     ],
   );
 
@@ -2341,6 +2463,72 @@ export default function App() {
     );
   };
 
+  const handleUpdateOptionalDecision = useCallback(
+    (kind: 'test' | 'homework' | 'task', id: string, decision: OptionalDecision) => {
+      updateWorkspace((prev) => {
+        if (kind === 'test') {
+          return {
+            ...prev,
+            tests: prev.tests.map((t) =>
+              t.id === id ? { ...t, isOptional: true, optionalDecision: decision } : t,
+            ),
+          };
+        }
+        if (kind === 'homework') {
+          return {
+            ...prev,
+            homework: prev.homework.map((h) =>
+              h.id === id ? { ...h, isOptional: true, optionalDecision: decision } : h,
+            ),
+          };
+        }
+        return {
+          ...prev,
+          oneOffTasks: prev.oneOffTasks.map((t) =>
+            t.id === id ? { ...t, isOptional: true, optionalDecision: decision } : t,
+          ),
+        };
+      });
+    },
+    [updateWorkspace],
+  );
+
+  const handleToggleItemOptional = useCallback(
+    (kind: 'test' | 'homework' | 'task', id: string, nextOptional: boolean) => {
+      updateWorkspace((prev) => {
+        if (kind === 'test') {
+          return {
+            ...prev,
+            tests: prev.tests.map((t) =>
+              t.id === id
+                ? { ...t, isOptional: nextOptional, optionalDecision: nextOptional ? 'accepted' : undefined }
+                : t,
+            ),
+          };
+        }
+        if (kind === 'homework') {
+          return {
+            ...prev,
+            homework: prev.homework.map((h) =>
+              h.id === id
+                ? { ...h, isOptional: nextOptional, optionalDecision: nextOptional ? 'accepted' : undefined }
+                : h,
+            ),
+          };
+        }
+        return {
+          ...prev,
+          oneOffTasks: prev.oneOffTasks.map((t) =>
+            t.id === id
+              ? { ...t, isOptional: nextOptional, optionalDecision: nextOptional ? 'accepted' : undefined }
+              : t,
+          ),
+        };
+      });
+    },
+    [updateWorkspace],
+  );
+
   const handleConfirmImport = (batch: ImportBatchResult) => {
     const importedDays = new Set(batch.lessons.map((l) => l.dayOfWeek));
     const mergedTimetable =
@@ -2351,12 +2539,17 @@ export default function App() {
           ]
         : (workspace?.timetable ?? []);
 
+    const incomingTasks = batch.oneOffTasks ?? [];
+    const incomingExemptions = batch.exemptions ?? [];
+
     const nextWs: LibrusWorkspaceData = workspace
       ? {
           ...workspace,
           timetable: mergedTimetable,
           homework: [...batch.homework, ...workspace.homework],
           tests: [...batch.tests, ...workspace.tests],
+          oneOffTasks: [...incomingTasks, ...workspace.oneOffTasks],
+          exemptions: [...incomingExemptions, ...workspace.exemptions],
           messages: [...batch.messages, ...workspace.messages],
           lastUpdatedAt: new Date().toISOString(),
         }
@@ -2365,6 +2558,8 @@ export default function App() {
           timetable: batch.lessons,
           homework: batch.homework,
           tests: batch.tests,
+          oneOffTasks: incomingTasks,
+          exemptions: incomingExemptions,
           messages: batch.messages,
         };
     setWorkspace(nextWs);
@@ -2783,12 +2978,197 @@ export default function App() {
     const dy = e.changedTouches[0].clientY - start.y;
 
     if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-      if (dx < 0 && activePage < 3) {
+      if (dx < 0 && activePage < 4) {
         setActivePage((p) => (p + 1) as PageIndex);
       } else if (dx > 0 && activePage > 0) {
         setActivePage((p) => (p - 1) as PageIndex);
       }
     }
+  };
+
+  // Study Suite persistence handlers (stored inside workspace -> auto-included in Drive Personal Sync)
+  const handleSaveFlashcardDecks = (decks: FlashcardDeck[]) => {
+    updateWorkspace((prev) => ({ ...prev, flashcardDecks: decks }));
+  };
+
+  const handleSaveGrades = (grades: GradeEntry[]) => {
+    updateWorkspace((prev) => ({ ...prev, grades }));
+  };
+
+  const handleSaveGradeTargets = (subjectGradeTargets: Record<string, number>) => {
+    updateWorkspace((prev) => ({ ...prev, subjectGradeTargets }));
+  };
+
+  const handleSaveAttendance = (attendance: AttendanceSubjectRecord[]) => {
+    updateWorkspace((prev) => ({ ...prev, attendance }));
+  };
+
+  const handleLogFocusSession = (entry: Omit<FocusSessionLog, 'id' | 'completedAt'>) => {
+    const created: FocusSessionLog = {
+      ...entry,
+      id: `focus-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      completedAt: new Date().toISOString(),
+    };
+    updateWorkspace((prev) => ({
+      ...prev,
+      focusLogs: [created, ...(prev.focusLogs ?? [])].slice(0, 300),
+    }));
+  };
+
+  const handleSaveWeeklyReview = (entry: WeeklyReviewEntry) => {
+    updateWorkspace((prev) => {
+      const existing = prev.weeklyReviews ?? [];
+      const filtered = existing.filter((r) => r.weekStart !== entry.weekStart);
+      return { ...prev, weeklyReviews: [entry, ...filtered].slice(0, 52) };
+    });
+  };
+
+  const handleSaveSubjectNotes = (subjectNotes: SubjectNote[]) => {
+    updateWorkspace((prev) => ({ ...prev, subjectNotes }));
+  };
+
+  const handleSaveExamSyllabi = (examSyllabi: ExamSyllabusTopic[]) => {
+    updateWorkspace((prev) => ({ ...prev, examSyllabi }));
+  };
+
+  const handleSaveMistakeLogs = (mistakeLogs: MistakeLogEntry[]) => {
+    updateWorkspace((prev) => ({ ...prev, mistakeLogs }));
+  };
+
+  const handleSaveProjects = (projects: SchoolProject[]) => {
+    updateWorkspace((prev) => ({ ...prev, projects }));
+  };
+
+  const handleToggleProjectMilestone = (projectId: string, milestoneId: string) => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      projects: (prev.projects ?? []).map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              milestones: p.milestones.map((m) =>
+                m.id === milestoneId ? { ...m, completed: !m.completed } : m,
+              ),
+            }
+          : p,
+      ),
+    }));
+  };
+
+  const handleSaveMajorExamProfile = (majorExamProfile: MajorExamProfile) => {
+    updateWorkspace((prev) => ({ ...prev, majorExamProfile }));
+  };
+
+  const handleSaveHabits = (habits: DailyHabit[]) => {
+    updateWorkspace((prev) => ({ ...prev, habits }));
+  };
+
+  const handleSaveCustomFormulas = (customFormulas: CustomFormula[]) => {
+    updateWorkspace((prev) => ({ ...prev, customFormulas }));
+  };
+
+  const handleSaveBookmarkedFormulas = (bookmarkedFormulaIds: string[]) => {
+    updateWorkspace((prev) => ({ ...prev, bookmarkedFormulaIds }));
+  };
+
+  const handleLaunchFocusFromToday = (ctx: FocusLaunchContext) => {
+    setFocusLaunchContext(ctx);
+    setStudySubTab('focus');
+    setActivePage(2);
+  };
+
+  const handleCompleteFocusLinkedTask = (
+    toggleType: 'homework' | 'study' | 'oneoff' | 'project-milestone',
+    entityId: string,
+  ) => {
+    if (toggleType === 'homework') handleToggleHomework(entityId);
+    else if (toggleType === 'study') handleToggleStudyDay(entityId);
+    else if (toggleType === 'oneoff') handleToggleOneOffTask(entityId);
+    else if (toggleType === 'project-milestone') {
+      const [projectId, milestoneId] = entityId.split('::');
+      if (projectId && milestoneId) {
+        handleToggleProjectMilestone(projectId, milestoneId);
+      }
+    }
+  };
+
+  const clearShareHash = () => {
+    if (window.location.hash.includes('#share=')) {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}`);
+    }
+  };
+
+  const handleImportSharedPack = (payload: SharedPackPayload) => {
+    if (payload.kind === 'flashcards') {
+      const newDeck: FlashcardDeck = {
+        id: `deck-${Date.now()}`,
+        title: payload.title,
+        subject: payload.subject,
+        updatedAt: new Date().toISOString(),
+        cards: payload.cards.map((c, idx) => ({
+          id: `fc-${Date.now()}-${idx}`,
+          front: c.f,
+          back: c.b,
+          easeFactor: 2.5,
+          intervalDays: 0,
+          repetitions: 0,
+          nextReviewDate: todayYmd,
+        })),
+      };
+      updateWorkspace((prev) => ({
+        ...prev,
+        flashcardDecks: [newDeck, ...(prev.flashcardDecks ?? [])],
+      }));
+      setStudySubTab('flashcards');
+      setActivePage(2);
+    } else if (payload.kind === 'exam-notes') {
+      const nowIso = new Date().toISOString();
+      const importedNotes: ExamSharedNote[] = payload.notes.map((text, idx) => ({
+        id: `note-${Date.now()}-${idx}`,
+        text,
+        author: tr(lang, 'Udostępnione (QR)', 'Shared (QR)'),
+        updatedAt: nowIso,
+      }));
+      const existingMatch = (workspace?.tests ?? []).find(
+        (t) =>
+          t.date === payload.date &&
+          t.subject.toLowerCase() === payload.subject.toLowerCase(),
+      );
+      const targetTestId = existingMatch ? existingMatch.id : `test-qr-${Date.now()}`;
+      updateWorkspace((prev) => {
+        const match = prev.tests.find(
+          (t) =>
+            t.id === targetTestId ||
+            (t.date === payload.date &&
+              t.subject.toLowerCase() === payload.subject.toLowerCase()),
+        );
+        if (match) {
+          return {
+            ...prev,
+            tests: prev.tests.map((t) =>
+              t.id === match.id
+                ? { ...t, sharedNotes: [...(t.sharedNotes ?? []), ...importedNotes] }
+                : t,
+            ),
+          };
+        }
+        const created: SchoolTest = {
+          id: targetTestId,
+          date: payload.date,
+          subject: payload.subject,
+          category: payload.category || tr(lang, 'Sprawdzian', 'Exam'),
+          title: payload.title,
+          description: payload.notes.join('\n'),
+          teacher: '',
+          source: 'manual',
+          sharedNotes: importedNotes,
+        };
+        return { ...prev, tests: [...prev.tests, created] };
+      });
+      setActiveNotesTestId(targetTestId);
+    }
+    setIncomingSharePack(null);
+    clearShareHash();
   };
 
   const navItems: Array<{
@@ -2799,8 +3179,9 @@ export default function App() {
   }> = [
     { index: 0, label: tr(lang, 'Dziś', 'Today'), icon: CalendarCheck2, count: pendingTodayCount },
     { index: 1, label: tr(lang, 'Plan', 'Schedule'), icon: CalendarDays },
-    { index: 2, label: tr(lang, 'Plecak', 'Bag'), icon: Backpack },
-    { index: 3, label: tr(lang, 'Ustawienia', 'Settings'), icon: Settings },
+    { index: 2, label: tr(lang, 'Nauka', 'Study'), icon: BookOpenCheck },
+    { index: 3, label: tr(lang, 'Plecak', 'Bag'), icon: Backpack },
+    { index: 4, label: tr(lang, 'Ustawienia', 'Settings'), icon: Settings },
   ];
 
   const handleToggleTheme = () => {
@@ -2809,6 +3190,8 @@ export default function App() {
 
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-50">
+      <OfflineIndicator lang={lang} />
+
       {/* Desktop 3-Zone Top Header (56px) */}
       <header className="hidden lg:flex h-14 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-6 items-center justify-between gap-6 z-30">
         <button
@@ -2847,6 +3230,7 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton lang={lang} variant="compact" />
           <button
             type="button"
             onClick={handleToggleTheme}
@@ -2996,7 +3380,7 @@ export default function App() {
               onPreviewTaskAlert={handlePreviewTaskAlert}
               onOpenQuickAddSheet={() => setQuickActionSheetOpen(true)}
               onOpenImportModal={() => setImportModalOpen(true)}
-              onGoToBag={() => setActivePage(2)}
+              onGoToBag={() => setActivePage(3)}
               onLoadExampleWeek={handleLoadExampleWeek}
               onClearExampleSchedule={handleClearExampleSchedule}
               isExampleWorkspace={isExampleWorkspace}
@@ -3011,6 +3395,10 @@ export default function App() {
               onConvertMessage={handleConvertMessageToDraft}
               onOpenInbox={() => setMessagesSheetOpen(true)}
               onOpenQuestCapture={openQuestCapture}
+              onUpdateOptionalDecision={handleUpdateOptionalDecision}
+              projects={workspace?.projects ?? []}
+              onToggleProjectMilestone={handleToggleProjectMilestone}
+              onLaunchFocus={handleLaunchFocusFromToday}
             />
           )}
 
@@ -3072,10 +3460,66 @@ export default function App() {
               onOpenAiCatchUpPaste={handleOpenAiCatchUpPaste}
               onOpenLastAiSummary={handleOpenLastAiSummary}
               onOpenQuestCapture={openQuestCapture}
+              onUpdateOptionalDecision={handleUpdateOptionalDecision}
+              onToggleItemOptional={handleToggleItemOptional}
+              projects={workspace?.projects ?? []}
+              onSaveProjects={handleSaveProjects}
+              onLaunchFocus={handleLaunchFocusFromToday}
             />
           )}
 
           {activePage === 2 && (
+            <div className="h-full w-full overflow-y-auto overscroll-contain">
+              <StudyHubPage
+                lang={lang}
+                todayYmd={todayYmd}
+                weekStartYmd={workspace?.weekStart ?? defaultWeekStart}
+                activeSubTab={studySubTab}
+                onChangeSubTab={setStudySubTab}
+                timetable={workspace?.timetable ?? []}
+                tests={mergedTests}
+                homework={workspace?.homework ?? []}
+                oneOffTasks={workspace?.oneOffTasks ?? []}
+                flashcardDecks={workspace?.flashcardDecks ?? []}
+                mistakeLogs={workspace?.mistakeLogs ?? []}
+                subjectNotes={workspace?.subjectNotes ?? []}
+                examSyllabi={workspace?.examSyllabi ?? []}
+                customFormulas={workspace?.customFormulas ?? []}
+                bookmarkedFormulaIds={workspace?.bookmarkedFormulaIds ?? []}
+                majorExamProfile={workspace?.majorExamProfile}
+                habits={workspace?.habits ?? []}
+                grades={workspace?.grades ?? []}
+                subjectGradeTargets={workspace?.subjectGradeTargets ?? {}}
+                attendance={workspace?.attendance ?? []}
+                focusLogs={workspace?.focusLogs ?? []}
+                weeklyReviews={workspace?.weeklyReviews ?? []}
+                focusLaunchContext={focusLaunchContext}
+                onClearFocusLaunchContext={() => setFocusLaunchContext(null)}
+                onLaunchFocus={handleLaunchFocusFromToday}
+                onLogFocusSession={handleLogFocusSession}
+                onCompleteLinkedTask={handleCompleteFocusLinkedTask}
+                onSaveDecks={handleSaveFlashcardDecks}
+                onSaveMistakeLogs={handleSaveMistakeLogs}
+                onSaveSubjectNotes={handleSaveSubjectNotes}
+                onSaveExamSyllabi={handleSaveExamSyllabi}
+                onSaveCustomFormulas={handleSaveCustomFormulas}
+                onSaveBookmarkedFormulas={handleSaveBookmarkedFormulas}
+                onSaveMajorExamProfile={handleSaveMajorExamProfile}
+                onSaveHabits={handleSaveHabits}
+                onSaveGrades={handleSaveGrades}
+                onSaveGradeTargets={handleSaveGradeTargets}
+                onSaveAttendance={handleSaveAttendance}
+                onSaveWeeklyReview={handleSaveWeeklyReview}
+                onSharePack={setSharePackPayload}
+                onOpenDayInToday={(date) => {
+                  setFeedDate(date);
+                  setActivePage(0);
+                }}
+              />
+            </div>
+          )}
+
+          {activePage === 3 && (
             <BagPage
               todayYmd={todayYmd}
               timetable={workspace?.timetable ?? []}
@@ -3095,7 +3539,7 @@ export default function App() {
             />
           )}
 
-          {activePage === 3 && (
+          {activePage === 4 && (
             <SettingsPage
               key={settingsNavSeq}
               settings={settings}
@@ -3236,10 +3680,10 @@ export default function App() {
         <Plus className="h-6 w-6" />
       </button>
 
-      {/* Mobile Bottom 4-Tab Bar (64px + safe area) */}
+      {/* Mobile Bottom 5-Tab Bar (64px + safe area) */}
       <nav
         aria-label={tr(lang, 'Mobilna nawigacja', 'Mobile page switcher')}
-        className="lg:hidden min-h-[64px] pb-safe shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 grid grid-cols-4 z-30"
+        className="lg:hidden min-h-[64px] pb-safe shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 grid grid-cols-5 z-30"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -3320,6 +3764,30 @@ export default function App() {
           setImportModalOpen(false);
         }}
         onOpenAutoSync={openLibrusAutoSyncSettings}
+      />
+
+      {/* Interactive Review Modal for Librus Auto-Sync / Live Pull / Bookmarklet */}
+      <ImportReviewModal
+        open={Boolean(pendingLibrusReview)}
+        sourceLabel={pendingLibrusReview?.sourceLabel ?? 'Librus Sync'}
+        batch={pendingLibrusReview?.batch ?? null}
+        lang={lang}
+        onClose={() => setPendingLibrusReview(null)}
+        onConfirm={(reviewedBatch) => {
+          if (!pendingLibrusReview) return;
+          const reviewedPayload: LibrusSyncPayload = {
+            ...pendingLibrusReview.payload,
+            lessons: reviewedBatch.lessons,
+            tests: reviewedBatch.tests,
+            homework: reviewedBatch.homework,
+            oneOffTasks: reviewedBatch.oneOffTasks ?? [],
+            exemptions: reviewedBatch.exemptions ?? [],
+            messages: reviewedBatch.messages,
+          };
+          const hash = pendingLibrusReview.payloadHash;
+          setPendingLibrusReview(null);
+          commitLibrusSyncPayload(reviewedPayload, hash, false);
+        }}
       />
 
       {/* Dedicated Full-Space Overlay: Step-by-Step Smart Add */}
@@ -3482,9 +3950,25 @@ export default function App() {
           onAddNote={handleAddExamNote}
           onDeleteNote={handleDeleteExamNote}
           onOpenSyncPanel={openSyncPanel}
+          onSharePack={setSharePackPayload}
           onClose={() => setActiveNotesTestId(null)}
         />
       )}
+
+      {/* Serverless QR & URL Share / Import Pack Modal */}
+      <SharePackModal
+        lang={lang}
+        sharePayload={sharePackPayload}
+        incomingPayload={incomingSharePack}
+        onClose={() => {
+          setSharePackPayload(null);
+          if (incomingSharePack) {
+            setIncomingSharePack(null);
+            clearShareHash();
+          }
+        }}
+        onImportPack={handleImportSharedPack}
+      />
 
       {/* 1-Click Shared Class Invite Onboarding Modal */}
       {pendingClassInvite && (

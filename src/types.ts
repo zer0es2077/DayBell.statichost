@@ -24,6 +24,8 @@ export interface ExamSharedNote {
   updatedAt: string;
 }
 
+export type OptionalDecision = 'pending' | 'accepted' | 'skipped';
+
 export interface SchoolTest {
   id: string;
   date: string; // YYYY-MM-DD
@@ -36,6 +38,8 @@ export interface SchoolTest {
   sourceMessageId?: string;
   sharedNotes?: ExamSharedNote[];
   externalId?: string;
+  isOptional?: boolean;
+  optionalDecision?: OptionalDecision;
 }
 
 export type MessageSourceChannel =
@@ -73,6 +77,8 @@ export interface HomeworkItem {
   completed: boolean;
   source: 'import' | 'ai-command' | 'manual';
   externalId?: string;
+  isOptional?: boolean;
+  optionalDecision?: OptionalDecision;
 }
 
 export interface CommutePlace {
@@ -121,6 +127,9 @@ export interface OneOffTask {
   triggerTime?: string; // HH:MM
   completed: boolean;
   naturalSource?: string;
+  externalId?: string;
+  isOptional?: boolean;
+  optionalDecision?: OptionalDecision;
 }
 
 export type ExemptionKind =
@@ -228,6 +237,20 @@ export interface LibrusWorkspaceData {
   smartRules: SmartRule[];
   oneOffTasks: OneOffTask[];
   exemptions: ScheduleExemption[];
+  flashcardDecks?: FlashcardDeck[];
+  grades?: GradeEntry[];
+  subjectGradeTargets?: Record<string, number>;
+  attendance?: AttendanceSubjectRecord[];
+  focusLogs?: FocusSessionLog[];
+  weeklyReviews?: WeeklyReviewEntry[];
+  subjectNotes?: SubjectNote[];
+  examSyllabi?: ExamSyllabusTopic[];
+  mistakeLogs?: MistakeLogEntry[];
+  projects?: SchoolProject[];
+  majorExamProfile?: MajorExamProfile;
+  habits?: DailyHabit[];
+  customFormulas?: CustomFormula[];
+  bookmarkedFormulaIds?: string[];
 }
 
 export interface SubjectKit {
@@ -280,6 +303,8 @@ export interface ImportBatchResult {
   homework: HomeworkItem[];
   tests: SchoolTest[];
   messages: SchoolMessage[];
+  oneOffTasks?: OneOffTask[];
+  exemptions?: ScheduleExemption[];
 }
 
 export type PackingStepKind =
@@ -346,6 +371,7 @@ export interface UserSettings {
   autoAdvanceOnCheck: boolean; // Auto-scroll to next Shorts card after checking
   showLessonsInFeed: boolean; // Include routine class periods in Shorts feed
   feedViewMode?: FeedViewMode; // 'focus' (1-at-a-time) or 'plan' (laid-out full day plan)
+  todayGroupingMode?: 'type' | 'time'; // Group Today plan by item type (default) or chronological time
   packingSchedule: PackingScheduleMode; // When packing steps appear in the feed
   showUnpacking?: boolean; // Show daily unpacking steps to remove unnecessary items from bag
   packingSteps: PackingStepConfig[]; // Student's ordered step-by-step packing routine
@@ -411,6 +437,7 @@ export interface LibrusSyncPayload {
   exemptions: ScheduleExemption[];
   tests: SchoolTest[];
   homework: HomeworkItem[];
+  oneOffTasks?: OneOffTask[];
   messages: SchoolMessage[];
 }
 
@@ -480,6 +507,7 @@ export interface AiCatchUpTestDraft {
   category: string;
   title: string;
   description: string;
+  isOptional?: boolean;
 }
 
 export interface AiCatchUpHomeworkDraft {
@@ -488,6 +516,7 @@ export interface AiCatchUpHomeworkDraft {
   title: string;
   notes?: string;
   neededSupplies: string[];
+  isOptional?: boolean;
 }
 
 export interface AiCatchUpTaskDraft {
@@ -498,6 +527,7 @@ export interface AiCatchUpTaskDraft {
   targetDate: string; // YYYY-MM-DD
   location: TaskLocationConstraint;
   beforeSubject?: string;
+  isOptional?: boolean;
 }
 
 export interface AiCatchUpExemptionDraft {
@@ -529,5 +559,192 @@ export interface MessageConvertDraft {
   notes?: string;
   sourceMessageId?: string;
 }
+
+export type Sm2Rating = 'again' | 'hard' | 'good' | 'easy';
+
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  easeFactor: number; // default 2.5
+  intervalDays: number; // 0 for new
+  repetitions: number;
+  nextReviewDate: string; // YYYY-MM-DD
+}
+
+export interface FlashcardDeck {
+  id: string;
+  title: string;
+  subject: string;
+  linkedTestId?: string;
+  cards: FlashcardItem[];
+  updatedAt: string;
+}
+
+export interface GradeEntry {
+  id: string;
+  subject: string;
+  label: string; // e.g., "5", "4+", "3-"
+  numericValue: number; // e.g., 5, 4.5, 2.75
+  weight: number; // 1..6
+  category: string; // e.g., "Sprawdzian", "Kartkówka", "Odpowiedź"
+  date: string; // YYYY-MM-DD
+  note?: string;
+}
+
+export interface AttendanceSubjectRecord {
+  subject: string;
+  attended: number;
+  absent: number;
+  late: number;
+}
+
+export interface FocusSessionLog {
+  id: string;
+  date: string; // YYYY-MM-DD
+  minutes: number;
+  subject?: string;
+  taskLabel?: string;
+  completedAt: string;
+}
+
+export interface WeeklyReviewEntry {
+  id: string;
+  weekStart: string; // YYYY-MM-DD
+  completedAt: string;
+  wins: string;
+  focusNextWeek: string;
+  energyRating: 1 | 2 | 3 | 4 | 5;
+}
+
+export interface FocusLaunchContext {
+  label: string;
+  subject?: string;
+  toggleType?: 'homework' | 'study' | 'oneoff' | 'project-milestone';
+  toggleEntityId?: string;
+}
+
+export type SharedPackPayload =
+  | {
+      v: 1;
+      kind: 'flashcards';
+      title: string;
+      subject: string;
+      cards: Array<{ f: string; b: string }>;
+    }
+  | {
+      v: 1;
+      kind: 'exam-notes';
+      subject: string;
+      title: string;
+      date: string;
+      category: string;
+      notes: string[];
+    };
+
+export interface SubjectNote {
+  id: string;
+  subject: string;
+  title: string;
+  content: string;
+  pinned?: boolean;
+  linkedTestId?: string;
+  updatedAt: string;
+}
+
+export type SyllabusConfidence = 'low' | 'medium' | 'high';
+
+export interface ExamSyllabusTopic {
+  id: string;
+  subject: string;
+  linkedTestId?: string;
+  title: string;
+  done: boolean;
+  confidence: SyllabusConfidence;
+}
+
+export interface MistakeLogEntry {
+  id: string;
+  subject: string;
+  linkedTestId?: string;
+  prompt: string;
+  mistakeNote: string;
+  correction: string;
+  status: 'review' | 'mastered';
+  createdAt: string;
+  lastReviewedAt?: string;
+}
+
+export interface ProjectMilestone {
+  id: string;
+  title: string;
+  dueDate: string; // YYYY-MM-DD
+  completed: boolean;
+  estimatedMinutes?: number;
+}
+
+export interface SchoolProject {
+  id: string;
+  title: string;
+  subject: string;
+  deadlineDate: string; // YYYY-MM-DD
+  description?: string;
+  milestones: ProjectMilestone[];
+  createdAt: string;
+}
+
+export type MajorExamTrack = 'matura' | 'e8' | 'custom';
+export type MajorExamLevel = 'podstawowy' | 'rozszerzony';
+
+export interface MajorExamTopic {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface MajorExamMockScore {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  percent: number; // 0..100
+}
+
+export interface MajorExamSubject {
+  id: string;
+  name: string;
+  level: MajorExamLevel;
+  examDate: string; // YYYY-MM-DD
+  targetPercent: number;
+  topics: MajorExamTopic[];
+  mockScores: MajorExamMockScore[];
+}
+
+export interface MajorExamProfile {
+  track: MajorExamTrack;
+  examYear: number;
+  subjects: MajorExamSubject[];
+}
+
+export type HabitCategory = 'study' | 'health' | 'routine';
+
+export interface DailyHabit {
+  id: string;
+  title: string;
+  category: HabitCategory;
+  targetDaysPerWeek: number; // 1..7
+  completedDates: string[]; // YYYY-MM-DD[]
+  archived?: boolean;
+}
+
+export interface CustomFormula {
+  id: string;
+  subject: string;
+  title: string;
+  formula: string;
+  explanation: string;
+  bookmarked?: boolean;
+}
+
+
 
 

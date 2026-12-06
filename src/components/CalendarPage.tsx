@@ -10,12 +10,15 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Download,
   FileText,
   FileWarning,
   Megaphone,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  SkipForward,
   Trash2,
   X,
 } from 'lucide-react';
@@ -26,16 +29,25 @@ import type {
   DayOfWeek,
   DerivedSmartTask,
   DigestAnalysis,
+  FocusLaunchContext,
   HomeworkItem,
   LessonSlot,
   MessageConvertDraft,
   OneOffTask,
+  OptionalDecision,
   ScheduleExemption,
   SchoolMessage,
+  SchoolProject,
   SchoolTest,
   UserSettings,
 } from '../types';
+import { getPolishSchoolMarkersForMonth } from '../data/polishStudyPresets';
 import { tr } from '../utils/i18n';
+import {
+  formatRequirementBadge,
+  getSemanticItemVisual,
+  isSkippedOptional,
+} from '../utils/librusClassifier';
 import {
   addDaysYmd,
   formatShortDate,
@@ -51,11 +63,13 @@ import {
   getActiveNoticesForDate,
   normalizePolishText,
 } from '../utils/messageLinker';
+import { CalendarProjectsView } from './CalendarProjectsView';
 import { MessagesView } from './MessagesView';
 import { PersonalBlocksManager } from './PersonalBlocksManager';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
+import { buildSchoolIcsCalendar, downloadIcsFile } from '../utils/studyEngines';
 
-export type ScheduleSubView = 'week' | 'month' | 'upcoming' | 'notices';
+export type ScheduleSubView = 'week' | 'month' | 'projects' | 'upcoming' | 'notices';
 
 interface CalendarPageProps {
   todayYmd: string;
@@ -96,6 +110,19 @@ interface CalendarPageProps {
   onOpenAiCatchUpPaste: (targetMessageIds: string[]) => void;
   onOpenLastAiSummary: () => void;
   onOpenQuestCapture?: (tab?: 'chat-drop' | 'class-capture') => void;
+  onUpdateOptionalDecision?: (
+    kind: 'test' | 'homework' | 'task',
+    id: string,
+    decision: OptionalDecision,
+  ) => void;
+  onToggleItemOptional?: (
+    kind: 'test' | 'homework' | 'task',
+    id: string,
+    nextOptional: boolean,
+  ) => void;
+  projects?: SchoolProject[];
+  onSaveProjects?: (projects: SchoolProject[]) => void;
+  onLaunchFocus?: (ctx: FocusLaunchContext) => void;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -170,6 +197,11 @@ export function CalendarPage({
   onOpenAiCatchUpPaste,
   onOpenLastAiSummary,
   onOpenQuestCapture,
+  onUpdateOptionalDecision,
+  onToggleItemOptional,
+  projects = [],
+  onSaveProjects,
+  onLaunchFocus,
 }: CalendarPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const [subView, setSubViewState] = useState<ScheduleSubView>(initialSubView ?? 'week');
@@ -204,6 +236,7 @@ export function CalendarPage({
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   );
   const [upcomingQuery, setUpcomingQuery] = useState('');
+  const [showSkippedOptional, setShowSkippedOptional] = useState(false);
   const [lessonFormOpen, setLessonFormOpen] = useState(Boolean(initialOpenLessonComposer));
   const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [lessonSubject, setLessonSubject] = useState('');
@@ -216,6 +249,34 @@ export function CalendarPage({
   const [viewYear, setViewYear] = useState(todayDateObj.getFullYear());
   const [viewMonth, setViewMonth] = useState(todayDateObj.getMonth());
   const [selectedDate, setSelectedDate] = useState(todayYmd);
+  const [monthFilterExams, setMonthFilterExams] = useState(true);
+  const [monthFilterHw, setMonthFilterHw] = useState(true);
+  const [monthFilterProjects, setMonthFilterProjects] = useState(true);
+  const [monthFilterHolidays, setMonthFilterHolidays] = useState(true);
+
+  const monthSchoolMarkers = useMemo(
+    () => getPolishSchoolMarkersForMonth(viewYear, viewMonth),
+    [viewYear, viewMonth],
+  );
+  const selectedDaySchoolMarkers = useMemo(
+    () => monthSchoolMarkers.filter((m) => m.date === selectedDate),
+    [monthSchoolMarkers, selectedDate],
+  );
+  const selectedDayProjectMilestones = useMemo(() => {
+    const hits: Array<{ project: SchoolProject; milestone: SchoolProject['milestones'][number] }> = [];
+    for (const p of projects) {
+      for (const ms of p.milestones) {
+        if (ms.dueDate === selectedDate) {
+          hits.push({ project: p, milestone: ms });
+        }
+      }
+    }
+    return hits;
+  }, [projects, selectedDate]);
+  const activeProjectsCount = useMemo(
+    () => projects.filter((p) => p.milestones.some((m) => !m.completed)).length,
+    [projects],
+  );
 
   const [weekNoticesExpanded, setWeekNoticesExpanded] = useState(false);
   const [expandedLessonNoticeKey, setExpandedLessonNoticeKey] = useState<string | null>(null);
@@ -358,15 +419,20 @@ export function CalendarPage({
     [selectedDate, timetable, exemptions],
   );
   const selectedDayTests = useMemo(
-    () => tests.filter((t) => t.date === selectedDate),
+    () => tests.filter((t) => t.date === selectedDate && !isSkippedOptional(t)),
     [tests, selectedDate],
   );
   const selectedDayHomework = useMemo(
-    () => homework.filter((h) => h.dueDate === selectedDate),
+    () => homework.filter((h) => h.dueDate === selectedDate && !isSkippedOptional(h)),
     [homework, selectedDate],
   );
   const selectedDayOneOffs = useMemo(
-    () => oneOffTasks.filter((t) => t.targetDate === selectedDate || t.deadlineDate === selectedDate),
+    () =>
+      oneOffTasks.filter(
+        (t) =>
+          (t.targetDate === selectedDate || t.deadlineDate === selectedDate) &&
+          !isSkippedOptional(t),
+      ),
     [oneOffTasks, selectedDate],
   );
   const selectedMonthDayNotices = useMemo(
@@ -397,6 +463,45 @@ export function CalendarPage({
       )
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   }, [homework, upcomingQuery]);
+  const sortedUpcomingTasks = useMemo(() => {
+    const q = upcomingQuery.trim().toLowerCase();
+    return [...oneOffTasks]
+      .filter(
+        (t) =>
+          !q ||
+          t.title.toLowerCase().includes(q) ||
+          (t.notes || '').toLowerCase().includes(q) ||
+          (t.beforeSubject || '').toLowerCase().includes(q),
+      )
+      .sort((a, b) => a.deadlineDate.localeCompare(b.deadlineDate));
+  }, [oneOffTasks, upcomingQuery]);
+
+  const activeUpcomingTests = useMemo(
+    () => sortedUpcomingTests.filter((t) => !isSkippedOptional(t)),
+    [sortedUpcomingTests],
+  );
+  const skippedOptionalTests = useMemo(
+    () => sortedUpcomingTests.filter((t) => isSkippedOptional(t)),
+    [sortedUpcomingTests],
+  );
+  const activeUpcomingHomework = useMemo(
+    () => sortedUpcomingHomework.filter((h) => !isSkippedOptional(h)),
+    [sortedUpcomingHomework],
+  );
+  const skippedOptionalHomework = useMemo(
+    () => sortedUpcomingHomework.filter((h) => isSkippedOptional(h)),
+    [sortedUpcomingHomework],
+  );
+  const activeUpcomingTasks = useMemo(
+    () => sortedUpcomingTasks.filter((t) => !isSkippedOptional(t)),
+    [sortedUpcomingTasks],
+  );
+  const skippedOptionalTasks = useMemo(
+    () => sortedUpcomingTasks.filter((t) => isSkippedOptional(t)),
+    [sortedUpcomingTasks],
+  );
+  const totalSkippedOptional =
+    skippedOptionalTests.length + skippedOptionalHomework.length + skippedOptionalTasks.length;
 
   const shiftMonth = (delta: number) => {
     const d = new Date(viewYear, viewMonth + delta, 1);
@@ -426,40 +531,71 @@ export function CalendarPage({
             </p>
           </div>
 
-          <div
-            role="tablist"
-            data-no-swipe="true"
-            aria-label={tr(lang, 'Widok planu', 'Schedule views')}
-            className="flex items-center p-1 bg-slate-200/70 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl overflow-x-auto no-scrollbar"
-          >
-            {(
-              [
-                ['week', tr(lang, 'Tydzień', 'Week')],
-                ['month', tr(lang, 'Miesiąc', 'Month')],
-                ['upcoming', tr(lang, 'Nadchodzące', 'Upcoming')],
-                ['notices', tr(lang, 'Ogłoszenia', 'Notices')],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={subView === id}
-                onClick={() => setSubView(id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  subView === id
-                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-                }`}
-              >
-                <span>{label}</span>
-                {id === 'notices' && unreadNoticesCount > 0 && (
-                  <span className="font-mono text-[11px] font-bold tabular-nums text-blue-600 dark:text-blue-400">
-                    {unreadNoticesCount}
-                  </span>
-                )}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              data-no-swipe="true"
+              aria-label={tr(lang, 'Widok planu', 'Schedule views')}
+              className="flex items-center p-1 bg-slate-200/70 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl overflow-x-auto no-scrollbar"
+            >
+              {(
+                [
+                  ['week', tr(lang, 'Tydzień', 'Week')],
+                  ['month', tr(lang, 'Miesiąc', 'Month')],
+                  ['projects', tr(lang, 'Projekty', 'Projects')],
+                  ['upcoming', tr(lang, 'Nadchodzące', 'Upcoming')],
+                  ['notices', tr(lang, 'Ogłoszenia', 'Notices')],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={subView === id}
+                  onClick={() => setSubView(id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    subView === id
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {id === 'projects' && activeProjectsCount > 0 && (
+                    <span className="font-mono text-[11px] font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                      {activeProjectsCount}
+                    </span>
+                  )}
+                  {id === 'notices' && unreadNoticesCount > 0 && (
+                    <span className="font-mono text-[11px] font-bold tabular-nums text-blue-600 dark:text-blue-400">
+                      {unreadNoticesCount}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const ics = buildSchoolIcsCalendar({
+                  timetable,
+                  tests,
+                  homework,
+                  weekStartYmd,
+                  lang,
+                });
+                downloadIcsFile(ics, 'daybell-schedule.ics');
+              }}
+              title={tr(
+                lang,
+                'Eksportuj plan lekcji, sprawdziany i zadania do Kalendarza Apple / Google / Outlook (.ics)',
+                'Export timetable, exams, and homework to Apple / Google / Outlook Calendar (.ics)',
+              )}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-sky-500 hover:text-sky-700 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>.ics</span>
+            </button>
           </div>
         </div>
 
@@ -707,8 +843,16 @@ export function CalendarPage({
                     const noticeKey = `${lesson.id}-notice`;
                     const isNoticeOpen = expandedLessonNoticeKey === noticeKey;
 
+                    const lessonVisual = getSemanticItemVisual(
+                      lesson.isCancelled || lesson.isSubstitution ? 'exemption' : 'lesson',
+                      lang,
+                    );
+
                     return (
-                      <div key={lesson.id} className="bg-white dark:bg-zinc-900">
+                      <div
+                        key={lesson.id}
+                        className={`bg-white dark:bg-zinc-900 ${lessonVisual.leftBorderClass}`}
+                      >
                         <div className="px-3.5 py-2.5 flex items-center justify-between gap-3">
                           <div className="min-w-0 flex items-center gap-3">
                             <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400 whitespace-nowrap">
@@ -915,6 +1059,32 @@ export function CalendarPage({
                 </div>
               </div>
 
+              {/* Interactive Layer Filters */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    [monthFilterExams, () => setMonthFilterExams((v) => !v), tr(lang, 'Sprawdziany', 'Exams'), 'bg-rose-500'],
+                    [monthFilterHw, () => setMonthFilterHw((v) => !v), tr(lang, 'Zadania', 'Homework'), 'bg-amber-500'],
+                    [monthFilterProjects, () => setMonthFilterProjects((v) => !v), tr(lang, 'Projekty', 'Projects'), 'bg-violet-500'],
+                    [monthFilterHolidays, () => setMonthFilterHolidays((v) => !v), tr(lang, 'Wolne / CKE', 'Holidays / CKE'), 'bg-emerald-500'],
+                  ] as const
+                ).map(([active, toggle, label, dotCls]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={toggle}
+                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      active
+                        ? 'border-slate-300 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100'
+                        : 'border-slate-200 dark:border-zinc-800 text-slate-400 dark:text-zinc-500'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${dotCls} ${active ? '' : 'opacity-30'}`} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
               <div className="grid grid-cols-7 gap-1 text-center">
                 {monthWeekdayHeaders.map((w) => (
                   <div key={w} className="py-1 text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
@@ -924,9 +1094,24 @@ export function CalendarPage({
                 {monthCells.map((cell) => {
                   const isSelected = cell.date === selectedDate;
                   const isToday = cell.date === todayYmd;
-                  const hasTest = tests.some((t) => t.date === cell.date);
-                  const hasHw = homework.some((h) => h.dueDate === cell.date && !h.completed);
-                  const hasEx = exemptions.some((e) => e.date === cell.date);
+                  const hasTest =
+                    monthFilterExams && tests.some((t) => t.date === cell.date && !isSkippedOptional(t));
+                  const hasHw =
+                    monthFilterHw &&
+                    homework.some(
+                      (h) => h.dueDate === cell.date && !h.completed && !isSkippedOptional(h),
+                    );
+                  const hasProject =
+                    monthFilterProjects &&
+                    projects.some(
+                      (p) =>
+                        p.milestones.some((ms) => ms.dueDate === cell.date && !ms.completed) ||
+                        (p.deadlineDate === cell.date &&
+                          (p.milestones.length === 0 || p.milestones.some((ms) => !ms.completed))),
+                    );
+                  const hasHolidayOrEx =
+                    (monthFilterHolidays && monthSchoolMarkers.some((m) => m.date === cell.date)) ||
+                    exemptions.some((e) => e.date === cell.date);
                   const dayNum = Number(cell.date.slice(8, 10));
 
                   return (
@@ -956,7 +1141,12 @@ export function CalendarPage({
                             className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-blue-200' : 'bg-amber-500'}`}
                           />
                         )}
-                        {hasEx && (
+                        {hasProject && (
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-violet-200' : 'bg-violet-500'}`}
+                          />
+                        )}
+                        {hasHolidayOrEx && (
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${isSelected ? 'bg-emerald-200' : 'bg-emerald-500'}`}
                           />
@@ -989,6 +1179,78 @@ export function CalendarPage({
                 </button>
               </div>
 
+              {selectedDaySchoolMarkers.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    {tr(lang, 'Kalendarz roku szkolnego', 'School Year Calendar')}
+                  </div>
+                  {selectedDaySchoolMarkers.map((mk, idx) => (
+                    <div
+                      key={`${mk.date}-${idx}`}
+                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 text-xs font-medium text-slate-800 dark:text-zinc-200"
+                    >
+                      {lang === 'en' ? mk.labelEn : mk.labelPl}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedDayProjectMilestones.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-violet-600 dark:text-violet-400">
+                    {tr(lang, 'Etapy projektów', 'Project Milestones')}
+                  </div>
+                  {selectedDayProjectMilestones.map(({ project, milestone }) => (
+                    <div
+                      key={milestone.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-sm text-slate-800 dark:text-zinc-200"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveProjects?.(
+                            projects.map((p) =>
+                              p.id === project.id
+                                ? {
+                                    ...p,
+                                    milestones: p.milestones.map((m) =>
+                                      m.id === milestone.id ? { ...m, completed: !m.completed } : m,
+                                    ),
+                                  }
+                                : p,
+                            ),
+                          )
+                        }
+                        className="flex-1 min-w-0 text-left flex items-start gap-2"
+                      >
+                        <CheckSquare
+                          className={`w-4 h-4 mt-0.5 shrink-0 ${
+                            milestone.completed
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-300 dark:text-zinc-600'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className={`font-semibold truncate ${milestone.completed ? 'line-through opacity-50' : ''}`}>
+                            {milestone.title}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                            {project.subject} · {project.title}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubView('projects')}
+                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                      >
+                        {tr(lang, 'Projekt', 'Project')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {selectedMonthDayNotices.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-semibold text-blue-600 dark:text-blue-400">
@@ -1017,26 +1279,32 @@ export function CalendarPage({
                   <div className="text-xs font-semibold text-rose-600 dark:text-rose-400">
                     {tr(lang, 'Sprawdziany', 'Exams')}
                   </div>
-                  {selectedDayTests.map((t) => (
-                    <div
-                      key={t.id}
-                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                          {t.subject}: {t.title}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-zinc-400">{t.category}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenExamNotes(t)}
-                        className="px-2.5 min-h-[34px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                  {selectedDayTests.map((t) => {
+                    const vis = getSemanticItemVisual('exam', lang);
+                    return (
+                      <div
+                        key={t.id}
+                        className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} flex items-center justify-between gap-2`}
                       >
-                        {tr(lang, 'Notatki', 'Notes')}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                            {t.subject}: {t.title}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-zinc-400">
+                            {t.category}
+                            {t.isOptional && ` · ${tr(lang, 'Opcjonalne', 'Optional')}`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenExamNotes(t)}
+                          className="px-2.5 min-h-[34px] text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                        >
+                          {tr(lang, 'Notatki', 'Notes')}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1045,14 +1313,22 @@ export function CalendarPage({
                   <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
                     {tr(lang, 'Prace domowe', 'Homework')}
                   </div>
-                  {selectedDayHomework.map((h) => (
-                    <div
-                      key={h.id}
-                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 text-sm text-slate-800 dark:text-zinc-200"
-                    >
-                      <span className="font-semibold">{h.subject}:</span> {h.title}
-                    </div>
-                  ))}
+                  {selectedDayHomework.map((h) => {
+                    const vis = getSemanticItemVisual('homework', lang);
+                    return (
+                      <div
+                        key={h.id}
+                        className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} text-sm text-slate-800 dark:text-zinc-200`}
+                      >
+                        <span className="font-semibold">{h.subject}:</span> {h.title}
+                        {h.isOptional && (
+                          <span className="ml-1.5 text-xs text-sky-600 dark:text-sky-400 font-medium">
+                            ({tr(lang, 'Opcjonalne', 'Optional')})
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1061,21 +1337,31 @@ export function CalendarPage({
                   <div className="text-xs font-semibold text-blue-600 dark:text-blue-400">
                     {tr(lang, 'Zadania', 'Tasks')}
                   </div>
-                  {selectedDayOneOffs.map((task) => (
-                    <div
-                      key={task.id}
-                      className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-2 text-sm text-slate-800 dark:text-zinc-200"
-                    >
-                      <span className="truncate">{task.title}</span>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteOneOff(task.id)}
-                        className="p-1 text-slate-400 hover:text-rose-500"
+                  {selectedDayOneOffs.map((task) => {
+                    const vis = getSemanticItemVisual('task', lang);
+                    return (
+                      <div
+                        key={task.id}
+                        className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} flex items-center justify-between gap-2 text-sm text-slate-800 dark:text-zinc-200`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <span className="truncate">
+                          {task.title}
+                          {task.isOptional && (
+                            <span className="ml-1.5 text-xs text-sky-600 dark:text-sky-400 font-medium">
+                              ({tr(lang, 'Opcjonalne', 'Optional')})
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteOneOff(task.id)}
+                          className="p-1 text-slate-400 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1104,6 +1390,18 @@ export function CalendarPage({
           </div>
         )}
 
+        {/* SUBVIEW 2.5: PROJECTS & MILESTONES */}
+        {subView === 'projects' && onSaveProjects && (
+          <CalendarProjectsView
+            lang={lang}
+            todayYmd={todayYmd}
+            subjects={timetableSubjects}
+            projects={projects}
+            onSaveProjects={onSaveProjects}
+            onLaunchFocus={onLaunchFocus}
+          />
+        )}
+
         {/* SUBVIEW 3: UPCOMING EXAMS, HOMEWORK & EXEMPTIONS */}
         {subView === 'upcoming' && (
           <div className="space-y-4">
@@ -1126,148 +1424,472 @@ export function CalendarPage({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
               {/* Upcoming Exams */}
               <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
-              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
-                <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
-                  {tr(lang, `Sprawdziany (${sortedUpcomingTests.length})`, `Exams & Quizzes (${sortedUpcomingTests.length})`)}
-                </h2>
-                <button
-                  type="button"
-                  onClick={onOpenQuickAddSheet}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  + {tr(lang, 'Dodaj', 'Add')}
-                </button>
-              </div>
-              {sortedUpcomingTests.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
-                  {tr(lang, 'Brak zapisanych sprawdzianów.', 'No exams scheduled.')}
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                  {sortedUpcomingTests.map((t) => {
-                    const noteCount = t.sharedNotes?.length ?? 0;
-                    return (
-                      <div key={t.id} className="py-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="font-mono text-xs text-rose-600 dark:text-rose-400 tabular-nums">
-                            {formatShortDate(t.date, lang)} · {t.category}
-                          </div>
-                          <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                            {t.subject}: {t.title}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => onOpenExamNotes(t)}
-                            className="inline-flex items-center gap-1 px-2.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-lg whitespace-nowrap"
-                          >
-                            <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                            <span>{noteCount > 0 ? noteCount : tr(lang, 'Notatki', 'Notes')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteTest(t.id)}
-                            aria-label={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Homework & Exemptions */}
-            <div className="space-y-6">
-              <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
-                    {tr(lang, `Prace domowe (${sortedUpcomingHomework.length})`, `Homework (${sortedUpcomingHomework.length})`)}
+                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shrink-0" />
+                    <span>
+                      {tr(
+                        lang,
+                        `Sprawdziany (${activeUpcomingTests.length})`,
+                        `Exams & Quizzes (${activeUpcomingTests.length})`,
+                      )}
+                    </span>
                   </h2>
+                  <button
+                    type="button"
+                    onClick={onOpenQuickAddSheet}
+                    className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    + {tr(lang, 'Dodaj', 'Add')}
+                  </button>
                 </div>
-                {sortedUpcomingHomework.length === 0 ? (
+                {activeUpcomingTests.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
-                    {tr(lang, 'Brak zapisanych prac domowych.', 'No homework saved.')}
+                    {tr(lang, 'Brak zapisanych sprawdzianów.', 'No exams scheduled.')}
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {sortedUpcomingHomework.map((h) => (
-                      <div key={h.id} className="py-3 flex items-center justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onToggleHomework(h.id)}
-                          className="min-w-0 flex-1 flex items-start gap-3 text-left"
+                  <div className="space-y-2">
+                    {activeUpcomingTests.map((t) => {
+                      const noteCount = t.sharedNotes?.length ?? 0;
+                      const visual = getSemanticItemVisual('exam', lang);
+                      const reqBadge = formatRequirementBadge(t.isOptional, lang);
+                      return (
+                        <div
+                          key={t.id}
+                          className={`p-3 rounded-xl bg-slate-50/70 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-zinc-800 ${visual.leftBorderClass} flex items-start justify-between gap-3`}
                         >
-                          <span
-                            className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
-                              h.completed
-                                ? 'bg-blue-600 border-blue-600 text-white'
-                                : 'border-slate-300 dark:border-zinc-600'
-                            }`}
-                          >
-                            {h.completed && <Check className="h-3 w-3 stroke-[3]" />}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
-                              {formatShortDate(h.dueDate, lang)} · {h.subject}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded-md ${visual.tagClass}`}
+                              >
+                                {t.category || visual.label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onToggleItemOptional?.('test', t.id, !t.isOptional)}
+                                title={tr(
+                                  lang,
+                                  'Kliknij, aby przełączyć Obowiązkowe / Opcjonalne',
+                                  'Click to toggle Mandatory / Optional',
+                                )}
+                                className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded-md transition-opacity hover:opacity-80 ${reqBadge.className}`}
+                              >
+                                {reqBadge.label}
+                              </button>
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {formatShortDate(t.date, lang)}
+                              </span>
                             </div>
-                            <div
-                              className={`text-sm font-medium ${
-                                h.completed
-                                  ? 'line-through text-slate-400 dark:text-zinc-500'
-                                  : 'text-slate-900 dark:text-zinc-100'
-                              }`}
-                            >
-                              {h.title}
+                            <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                              {t.subject}: {t.title}
                             </div>
                           </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteHomework(h.id)}
-                          aria-label={tr(lang, 'Usuń pracę domową', 'Delete homework')}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg shrink-0"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center gap-1 shrink-0">
+                            {t.isOptional && onUpdateOptionalDecision && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateOptionalDecision('test', t.id, 'skipped')}
+                                title={tr(lang, 'Pomiń opcjonalny sprawdzian', 'Skip optional exam')}
+                                className="min-h-[36px] px-2 flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-lg"
+                              >
+                                <SkipForward className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">{tr(lang, 'Pomiń', 'Skip')}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onOpenExamNotes(t)}
+                              className="inline-flex items-center gap-1 px-2.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-lg whitespace-nowrap"
+                            >
+                              <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              <span>{noteCount > 0 ? noteCount : tr(lang, 'Notatki', 'Notes')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTest(t.id)}
+                              aria-label={tr(lang, 'Usuń sprawdzian', 'Delete exam')}
+                              className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </section>
 
-              {exemptions.length > 0 && (
+              {/* Homework, Tasks & Exemptions */}
+              <div className="space-y-5">
                 <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
-                    {tr(lang, `Zwolnienia (${exemptions.length})`, `Exemptions (${exemptions.length})`)}
-                  </h2>
-                  <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {exemptions.map((ex) => (
-                      <div key={ex.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-800 dark:text-zinc-200">
-                          <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
-                            {formatShortDate(ex.date, lang)}
-                          </span>{' '}
-                          · {ex.reason}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteExemption(ex.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-500"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                  <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0" />
+                      <span>
+                        {tr(
+                          lang,
+                          `Prace domowe (${activeUpcomingHomework.length})`,
+                          `Homework (${activeUpcomingHomework.length})`,
+                        )}
+                      </span>
+                    </h2>
                   </div>
+                  {activeUpcomingHomework.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
+                      {tr(lang, 'Brak zapisanych prac domowych.', 'No homework saved.')}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeUpcomingHomework.map((h) => {
+                        const visual = getSemanticItemVisual('homework', lang);
+                        const reqBadge = formatRequirementBadge(h.isOptional, lang);
+                        return (
+                          <div
+                            key={h.id}
+                            className={`p-3 rounded-xl bg-slate-50/70 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-zinc-800 ${visual.leftBorderClass} flex items-start justify-between gap-2.5`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onToggleHomework(h.id)}
+                              className="min-w-0 flex-1 flex items-start gap-2.5 text-left"
+                            >
+                              <span
+                                className={`mt-0.5 h-5 w-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                  h.completed
+                                    ? 'bg-blue-600 border-blue-600 text-white'
+                                    : 'border-slate-300 dark:border-zinc-600 bg-white dark:bg-zinc-900'
+                                }`}
+                              >
+                                {h.completed && <Check className="h-3 w-3 stroke-[3]" />}
+                              </span>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded-md ${visual.tagClass}`}
+                                  >
+                                    {h.subject}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+                                    {formatShortDate(h.dueDate, lang)}
+                                  </span>
+                                </div>
+                                <div
+                                  className={`text-sm font-medium ${
+                                    h.completed
+                                      ? 'line-through text-slate-400 dark:text-zinc-500'
+                                      : 'text-slate-900 dark:text-zinc-100'
+                                  }`}
+                                >
+                                  {h.title}
+                                </div>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onToggleItemOptional?.('homework', h.id, !h.isOptional)}
+                                title={tr(
+                                  lang,
+                                  'Przełącz Obowiązkowe / Opcjonalne',
+                                  'Toggle Mandatory / Optional',
+                                )}
+                                className={`min-h-[30px] px-2 text-[10px] font-semibold rounded-md transition-opacity hover:opacity-80 ${reqBadge.className}`}
+                              >
+                                {h.isOptional
+                                  ? tr(lang, 'Opcjonalne', 'Optional')
+                                  : tr(lang, 'Obow.', 'Req.')}
+                              </button>
+                              {h.isOptional && onUpdateOptionalDecision && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateOptionalDecision('homework', h.id, 'skipped')}
+                                  aria-label={tr(lang, 'Pomiń opcjonalną pracę domową', 'Skip optional homework')}
+                                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-zinc-100 rounded-lg"
+                                >
+                                  <SkipForward className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onDeleteHomework(h.id)}
+                                aria-label={tr(lang, 'Usuń pracę domową', 'Delete homework')}
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </section>
-              )}
+
+                {activeUpcomingTasks.length > 0 && (
+                  <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+                    <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-zinc-800">
+                      <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                        <span className="h-2.5 w-2.5 rounded-full bg-blue-500 shrink-0" />
+                        <span>
+                          {tr(
+                            lang,
+                            `Zadania i sprawy (${activeUpcomingTasks.length})`,
+                            `Tasks & Errands (${activeUpcomingTasks.length})`,
+                          )}
+                        </span>
+                      </h2>
+                    </div>
+                    <div className="space-y-2">
+                      {activeUpcomingTasks.map((task) => {
+                        const visual = getSemanticItemVisual('task', lang);
+                        const reqBadge = formatRequirementBadge(task.isOptional, lang);
+                        return (
+                          <div
+                            key={task.id}
+                            className={`p-3 rounded-xl bg-slate-50/70 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-zinc-800 ${visual.leftBorderClass} flex items-start justify-between gap-2.5`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded-md ${visual.tagClass}`}
+                                >
+                                  {visual.label}
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+                                  {formatShortDate(task.deadlineDate, lang)}
+                                </span>
+                              </div>
+                              <div
+                                className={`text-sm font-medium ${
+                                  task.completed
+                                    ? 'line-through text-slate-400 dark:text-zinc-500'
+                                    : 'text-slate-900 dark:text-zinc-100'
+                                }`}
+                              >
+                                {task.title}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onToggleItemOptional?.('task', task.id, !task.isOptional)}
+                                className={`min-h-[30px] px-2 text-[10px] font-semibold rounded-md transition-opacity hover:opacity-80 ${reqBadge.className}`}
+                              >
+                                {task.isOptional
+                                  ? tr(lang, 'Opcjonalne', 'Optional')
+                                  : tr(lang, 'Obow.', 'Req.')}
+                              </button>
+                              {task.isOptional && onUpdateOptionalDecision && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateOptionalDecision('task', task.id, 'skipped')}
+                                  aria-label={tr(lang, 'Pomiń opcjonalne zadanie', 'Skip optional task')}
+                                  className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-zinc-100 rounded-lg"
+                                >
+                                  <SkipForward className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onDeleteOneOff(task.id)}
+                                aria-label={tr(lang, 'Usuń zadanie', 'Delete task')}
+                                className="min-h-[34px] min-w-[34px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {exemptions.length > 0 && (
+                  <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full bg-orange-500 shrink-0" />
+                      <span>
+                        {tr(
+                          lang,
+                          `Zmiany planu i zwolnienia (${exemptions.length})`,
+                          `Schedule Changes (${exemptions.length})`,
+                        )}
+                      </span>
+                    </h2>
+                    <div className="space-y-2">
+                      {exemptions.map((ex) => {
+                        const visual = getSemanticItemVisual('exemption', lang);
+                        return (
+                          <div
+                            key={ex.id}
+                            className={`p-2.5 rounded-xl bg-slate-50/70 dark:bg-zinc-950/70 border border-slate-200/80 dark:border-zinc-800 ${visual.leftBorderClass} flex items-center justify-between gap-2 text-xs`}
+                          >
+                            <span className="text-slate-800 dark:text-zinc-200">
+                              <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {formatShortDate(ex.date, lang)}
+                              </span>{' '}
+                              · {ex.reason}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteExemption(ex.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-500"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
             </div>
-          </div>
+
+            {/* Collapsible Skipped Optional Tasks Restore Tray */}
+            {totalSkippedOptional > 0 && (
+              <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowSkippedOptional((v) => !v)}
+                  className="w-full min-h-[52px] px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
+                >
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <SkipForward className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                        {tr(
+                          lang,
+                          `Pominięte opcjonalne (${totalSkippedOptional})`,
+                          `Skipped Optional Tasks (${totalSkippedOptional})`,
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-zinc-400">
+                        {tr(
+                          lang,
+                          'Ukryte z planu dnia i pakowania. Możesz przywrócić w każdej chwili.',
+                          'Hidden from Today & packing. Restore any item back to your plan anytime.',
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {showSkippedOptional ? (
+                    <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {showSkippedOptional && (
+                  <div className="px-5 pb-4 pt-2 border-t border-slate-100 dark:border-zinc-800 space-y-2">
+                    {skippedOptionalTests.map((t) => {
+                      const vis = getSemanticItemVisual('exam', lang);
+                      return (
+                        <div
+                          key={`skip-t-${t.id}`}
+                          className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} flex flex-wrap items-center justify-between gap-2`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span className={`px-1.5 py-0.5 font-semibold rounded-md ${vis.tagClass}`}>
+                                {t.category || vis.label}
+                              </span>
+                              <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {formatShortDate(t.date, lang)}
+                              </span>
+                            </div>
+                            <div className="text-sm font-medium text-slate-700 dark:text-zinc-300 mt-0.5">
+                              {t.subject}: {t.title}
+                            </div>
+                          </div>
+                          {onUpdateOptionalDecision && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateOptionalDecision('test', t.id, 'accepted')}
+                              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-950 rounded-xl whitespace-nowrap"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{tr(lang, 'Dodaj do planu', 'Add back to plan')}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {skippedOptionalHomework.map((h) => {
+                      const vis = getSemanticItemVisual('homework', lang);
+                      return (
+                        <div
+                          key={`skip-h-${h.id}`}
+                          className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} flex flex-wrap items-center justify-between gap-2`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span className={`px-1.5 py-0.5 font-semibold rounded-md ${vis.tagClass}`}>
+                                {h.subject}
+                              </span>
+                              <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {formatShortDate(h.dueDate, lang)}
+                              </span>
+                            </div>
+                            <div className="text-sm font-medium text-slate-700 dark:text-zinc-300 mt-0.5">
+                              {h.title}
+                            </div>
+                          </div>
+                          {onUpdateOptionalDecision && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateOptionalDecision('homework', h.id, 'accepted')}
+                              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-950 rounded-xl whitespace-nowrap"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{tr(lang, 'Dodaj do planu', 'Add back to plan')}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {skippedOptionalTasks.map((task) => {
+                      const vis = getSemanticItemVisual('task', lang);
+                      return (
+                        <div
+                          key={`skip-task-${task.id}`}
+                          className={`p-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 ${vis.leftBorderClass} flex flex-wrap items-center justify-between gap-2`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span className={`px-1.5 py-0.5 font-semibold rounded-md ${vis.tagClass}`}>
+                                {vis.label}
+                              </span>
+                              <span className="font-mono text-slate-500 dark:text-zinc-400 tabular-nums">
+                                {formatShortDate(task.deadlineDate, lang)}
+                              </span>
+                            </div>
+                            <div className="text-sm font-medium text-slate-700 dark:text-zinc-300 mt-0.5">
+                              {task.title}
+                            </div>
+                          </div>
+                          {onUpdateOptionalDecision && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateOptionalDecision('task', task.id, 'accepted')}
+                              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-950 rounded-xl whitespace-nowrap"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{tr(lang, 'Dodaj do planu', 'Add back to plan')}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         )}
 

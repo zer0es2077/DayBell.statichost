@@ -13,6 +13,7 @@ import type {
   SubjectKit,
 } from '../types';
 import { getLocale, tr } from './i18n';
+import { isSkippedOptional } from './librusClassifier';
 
 export const DEFAULT_SUBJECT_KITS: SubjectKit[] = [
   {
@@ -380,6 +381,8 @@ export function buildDailyPackingPlan(params: {
     packingSteps = DEFAULT_PACKING_STEPS,
     lang = 'pl',
   } = params;
+  const activeTests = tests.filter((t) => !isSkippedOptional(t));
+  const activeHomework = homework.filter((h) => !isSkippedOptional(h));
   const rawJsDow = parseYmd(date).getDay();
   const isoDow: RuleDayOfWeek = (rawJsDow === 0 ? 7 : rawJsDow) as RuleDayOfWeek;
   const isWeekend = rawJsDow === 0 || rawJsDow === 6;
@@ -440,7 +443,7 @@ export function buildDailyPackingPlan(params: {
       return activeLessons.some((l) => looseSubjectMatch(l.subject, subPattern));
     }
     // 'on-homework'
-    return homework.some((hw) => {
+    return activeHomework.some((hw) => {
       if (hw.completed) return false;
       if (hw.dueDate !== date) return false;
       if (!isWildcard && !looseSubjectMatch(hw.subject, subPattern)) return false;
@@ -473,8 +476,8 @@ export function buildDailyPackingPlan(params: {
   );
   const hasSchoolActivity =
     activeLessons.length > 0 ||
-    homework.some((h) => h.dueDate === date) ||
-    tests.some((t) => t.date === date);
+    activeHomework.some((h) => h.dueDate === date) ||
+    activeTests.some((t) => t.date === date);
 
   const resolvedEssentials =
     Array.isArray(dailyEssentials) ? dailyEssentials : getEssentialDailyItems(lang);
@@ -511,7 +514,7 @@ export function buildDailyPackingPlan(params: {
         });
       }
     } else if (step.kind === 'homework-supplies') {
-      const dayHw = homework.filter((h) => h.dueDate === date && h.neededSupplies.length > 0);
+      const dayHw = activeHomework.filter((h) => h.dueDate === date && h.neededSupplies.length > 0);
       for (const hw of dayHw) {
         hw.neededSupplies.forEach((supply, idx) => {
           if (isSkippedLabel(supply)) return;
@@ -549,7 +552,7 @@ export function buildDailyPackingPlan(params: {
         });
       }
     } else if (step.kind === 'test-prep') {
-      const dayTests = tests.filter((t) => t.date === date);
+      const dayTests = activeTests.filter((t) => t.date === date);
       for (const t of dayTests) {
         items.push({
           id: `${date}::test::${t.id}`,
@@ -752,6 +755,7 @@ export function classifyTestsByAdvanceNotice(
   const effectiveQuizLead = quizLeadDays ?? majorLeadDays;
 
   return tests
+    .filter((test) => !isSkippedOptional(test))
     .map((test) => {
       const leadDays = getTestLeadDays(test, majorLeadDays, effectiveQuizLead);
 

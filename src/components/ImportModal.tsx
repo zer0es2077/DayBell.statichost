@@ -19,7 +19,9 @@ import {
   parseLibrusTextLocally,
   parseOwnAiJsonResponse,
 } from '../utils/localLibrusParser';
+import { parseVulcanTextLocally } from '../utils/studyEngines';
 import type { OwnerPinState } from './HomeImportPage';
+import { ImportReviewModal } from './ImportReviewModal';
 
 interface ImportModalProps {
   open: boolean;
@@ -51,6 +53,7 @@ export function ImportModal({
   onOpenAutoSync,
 }: ImportModalProps) {
   const [mode, setMode] = useState<'own-ai' | 'local-paste' | 'owner-ai'>('own-ai');
+  const [pasteSource, setPasteSource] = useState<'librus' | 'vulcan'>('librus');
   const [ownAiJson, setOwnAiJson] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [localPasteText, setLocalPasteText] = useState('');
@@ -152,8 +155,19 @@ export function ImportModal({
       );
       return;
     }
-    const batch = parseLibrusTextLocally(localPasteText, todayYmd, weekStartYmd);
-    if (batch.lessons.length + batch.homework.length + batch.tests.length + batch.messages.length === 0) {
+    const batch =
+      pasteSource === 'vulcan'
+        ? parseVulcanTextLocally(localPasteText, todayYmd, weekStartYmd)
+        : parseLibrusTextLocally(localPasteText, todayYmd, weekStartYmd);
+    if (
+      batch.lessons.length +
+        batch.homework.length +
+        batch.tests.length +
+        (batch.oneOffTasks?.length ?? 0) +
+        (batch.exemptions?.length ?? 0) +
+        batch.messages.length ===
+      0
+    ) {
       setImportError(
         tr(
           lang,
@@ -222,9 +236,8 @@ export function ImportModal({
     }
   };
 
-  const confirmAndClose = () => {
-    if (!previewBatch) return;
-    onConfirmImport(previewBatch);
+  const confirmReviewedAndClose = (reviewedBatch: ImportBatchResult) => {
+    onConfirmImport(reviewedBatch);
     setPreviewBatch(null);
     setOwnAiJson('');
     setLocalPasteText('');
@@ -233,6 +246,15 @@ export function ImportModal({
     setImageMime(null);
     onClose();
   };
+
+  const reviewSourceLabel =
+    mode === 'own-ai'
+      ? tr(lang, 'Import Own-AI JSON', 'Own-AI JSON Import')
+      : mode === 'owner-ai'
+        ? tr(lang, 'Zrzut ekranu Librus', 'Librus Screenshot')
+        : pasteSource === 'vulcan'
+          ? 'Vulcan UONET+'
+          : tr(lang, 'Wklejony tekst z Librusa', 'Librus Pasted Text');
 
   return (
     <div
@@ -252,7 +274,7 @@ export function ImportModal({
         <div className="px-5 py-4 border-b border-slate-200/80 dark:border-zinc-800 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 id="import-modal-title" className="text-base sm:text-lg font-bold text-slate-900 dark:text-zinc-50">
-              {tr(lang, 'Importuj z Librusa', 'Import from Librus')}
+              {tr(lang, 'Importuj z Librusa / Vulcana', 'Import from Librus / Vulcan')}
             </h2>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
               {tr(
@@ -414,25 +436,69 @@ export function ImportModal({
             </form>
           )}
 
-          {/* Mode 2: Local Paste Parser */}
+          {/* Mode 2: Local Paste Parser (Librus & Vulcan UONET+) */}
           {mode === 'local-paste' && (
             <form onSubmit={handleRunLocalPaste} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-zinc-950 border border-slate-200/80 dark:border-zinc-800 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasteSource('librus');
+                    setImportError(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors ${
+                    pasteSource === 'librus'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Librus Synergia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasteSource('vulcan');
+                    setImportError(null);
+                  }}
+                  className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors ${
+                    pasteSource === 'vulcan'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Vulcan UONET+
+                </button>
+              </div>
               <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                {tr(
-                  lang,
-                  'Skopiuj tekst z Librusa (plan lekcji, zadania, sprawdziany) i wklej poniżej — działa w 100% lokalnie bez AI.',
-                  'Copy text from Librus (timetable, homework, tests) and paste below — parsed 100% locally.',
-                )}
+                {pasteSource === 'vulcan'
+                  ? tr(
+                      lang,
+                      'Skopiuj plan lekcji, sprawdziany lub zadania domowe z dziennika Vulcan UONET+ i wklej poniżej — działa w 100% lokalnie i trafia do ekranu Przeglądu Importu.',
+                      'Copy your timetable, exams, or homework from Vulcan UONET+ and paste below — parsed 100% locally and sent to Import Review.',
+                    )
+                  : tr(
+                      lang,
+                      'Skopiuj tekst z Librusa (plan lekcji, zadania, sprawdziany) i wklej poniżej — działa w 100% lokalnie bez AI.',
+                      'Copy text from Librus (timetable, homework, tests) and paste below — parsed 100% locally.',
+                    )}
               </p>
               <textarea
                 rows={7}
                 value={localPasteText}
                 onChange={(e) => setLocalPasteText(e.target.value)}
-                placeholder={tr(
-                  lang,
-                  'Poniedziałek\n08:00-08:45 Matematyka s. 204\n08:55-09:40 Język polski s. 112\nSprawdzian Matematyka 15.05 Funkcja kwadratowa',
-                  'Monday\n08:00-08:45 Math room 204\n08:55-09:40 English room 112\nTest Math 15.05 Quadratic functions',
-                )}
+                placeholder={
+                  pasteSource === 'vulcan'
+                    ? tr(
+                        lang,
+                        'Poniedziałek 12.05.2025\n1 08:00 - 08:45 Matematyka s. 204\n15.05.2025\tMatematyka\tSprawdzian\tFunkcja kwadratowa\n16.05.2025\tFizyka\tZadanie domowe\tZad. 4 str. 52',
+                        'Monday 12.05.2025\n1 08:00 - 08:45 Math s. 204\n15.05.2025\tMath\tExam\tQuadratic functions',
+                      )
+                    : tr(
+                        lang,
+                        'Poniedziałek\n08:00-08:45 Matematyka s. 204\n08:55-09:40 Język polski s. 112\nSprawdzian Matematyka 15.05 Funkcja kwadratowa',
+                        'Monday\n08:00-08:45 Math room 204\n08:55-09:40 English room 112\nTest Math 15.05 Quadratic functions',
+                      )
+                }
                 className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
               />
               <button
@@ -543,43 +609,19 @@ export function ImportModal({
             </div>
           )}
 
-          {/* Live Import Preview & Confirm */}
-          {previewBatch && (
-            <div className="p-4 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/70 rounded-xl space-y-3">
-              <div className="text-sm font-bold text-slate-900 dark:text-zinc-50">
-                {tr(lang, 'Gotowe do dodania', 'Ready to Import')}
-              </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-700 dark:text-zinc-300">
-                <span>{tr(lang, `Lekcje: ${previewBatch.lessons.length}`, `Lessons: ${previewBatch.lessons.length}`)}</span>
-                <span>·</span>
-                <span>{tr(lang, `Zadania: ${previewBatch.homework.length}`, `Homework: ${previewBatch.homework.length}`)}</span>
-                <span>·</span>
-                <span>{tr(lang, `Sprawdziany: ${previewBatch.tests.length}`, `Tests: ${previewBatch.tests.length}`)}</span>
-                <span>·</span>
-                <span>{tr(lang, `Wiadomości: ${previewBatch.messages.length}`, `Messages: ${previewBatch.messages.length}`)}</span>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPreviewBatch(null)}
-                  className="px-3.5 min-h-[40px] text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 rounded-xl"
-                >
-                  {tr(lang, 'Odrzuć', 'Discard')}
-                </button>
-                <button
-                  type="button"
-                  onClick={confirmAndClose}
-                  className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl"
-                >
-                  <Check className="h-4 w-4" />
-                  {tr(lang, 'Dodaj do planu', 'Add to Schedule')}
-                </button>
-              </div>
-            </div>
-          )}
         </div>
         <div className="pb-safe shrink-0" />
       </div>
+
+      {/* Interactive Import Review (re-classify types + decide Mandatory vs Optional before saving) */}
+      <ImportReviewModal
+        open={Boolean(previewBatch)}
+        sourceLabel={reviewSourceLabel}
+        batch={previewBatch}
+        lang={lang}
+        onClose={() => setPreviewBatch(null)}
+        onConfirm={confirmReviewedAndClose}
+      />
     </div>
   );
 }

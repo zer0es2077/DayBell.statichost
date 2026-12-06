@@ -6,6 +6,7 @@ import type {
   LibrusSyncPayload,
   LibrusSyncScope,
   LibrusWorkspaceData,
+  OneOffTask,
   ScheduleExemption,
   SchoolMessage,
   SchoolTest,
@@ -34,6 +35,10 @@ function msgCompositeKey(m: Pick<SchoolMessage, 'date' | 'title'>): string {
 
 function exemptionCompositeKey(e: Pick<ScheduleExemption, 'date' | 'kind' | 'subject'>): string {
   return `${e.date.trim()}|${e.kind}|${norm(e.subject)}`;
+}
+
+function taskCompositeKey(t: Pick<OneOffTask, 'deadlineDate' | 'title'>): string {
+  return `${(t.deadlineDate ?? '').trim()}|${norm(t.title).slice(0, 60)}`;
 }
 
 function isLibrusManagedId(id: string | undefined, externalId: string | undefined): boolean {
@@ -95,6 +100,7 @@ export function smartMergeLibrusSync(params: {
   let nextExemptions = replacingSample ? [] : [...base.exemptions];
   let nextTests = replacingSample ? [] : [...base.tests];
   let nextHomework = replacingSample ? [] : [...base.homework];
+  let nextOneOffTasks = replacingSample ? [] : [...base.oneOffTasks];
   let nextMessages = replacingSample ? [] : [...base.messages];
 
   let addedLessons = 0;
@@ -102,6 +108,7 @@ export function smartMergeLibrusSync(params: {
   let cancelledLessons = 0;
   let addedTests = 0;
   let addedHomework = 0;
+  let addedTasks = 0;
   let addedMessages = 0;
   const newlyCancelledLessons: LessonSlot[] = [];
 
@@ -212,12 +219,18 @@ export function smartMergeLibrusSync(params: {
         byKey.set(testCompositeKey(incoming), newIdx);
       } else {
         const existing = nextTests[idx];
+        const keepDecision =
+          existing.optionalDecision !== undefined && existing.optionalDecision !== 'pending';
         nextTests[idx] = {
           ...existing,
           ...incoming,
           id: existing.id,
           externalId: incoming.externalId || existing.externalId,
           sharedNotes: existing.sharedNotes,
+          isOptional: keepDecision ? existing.isOptional : (incoming.isOptional ?? existing.isOptional),
+          optionalDecision: keepDecision
+            ? existing.optionalDecision
+            : (incoming.optionalDecision ?? existing.optionalDecision),
         };
       }
     }
@@ -253,6 +266,8 @@ export function smartMergeLibrusSync(params: {
         const mergedSupplies = Array.from(
           new Set([...(existing.neededSupplies ?? []), ...(incoming.neededSupplies ?? [])]),
         );
+        const keepDecision =
+          existing.optionalDecision !== undefined && existing.optionalDecision !== 'pending';
         nextHomework[idx] = {
           ...existing,
           ...incoming,
@@ -260,6 +275,52 @@ export function smartMergeLibrusSync(params: {
           externalId: incoming.externalId || existing.externalId,
           completed: existing.completed,
           neededSupplies: mergedSupplies,
+          isOptional: keepDecision ? existing.isOptional : (incoming.isOptional ?? existing.isOptional),
+          optionalDecision: keepDecision
+            ? existing.optionalDecision
+            : (incoming.optionalDecision ?? existing.optionalDecision),
+        };
+      }
+    }
+  }
+
+  // 3b. Actionable One-Off School Tasks (bring item, return form, etc.)
+  if (scope.homework && (payload.oneOffTasks?.length ?? 0) > 0) {
+    const byExt = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    nextOneOffTasks.forEach((t, idx) => {
+      if (t.externalId) byExt.set(t.externalId, idx);
+      byKey.set(taskCompositeKey(t), idx);
+    });
+
+    for (const incoming of payload.oneOffTasks ?? []) {
+      const idx =
+        (incoming.externalId !== undefined ? byExt.get(incoming.externalId) : undefined) ??
+        byKey.get(taskCompositeKey(incoming));
+
+      if (idx === undefined) {
+        addedTasks += 1;
+        nextOneOffTasks.unshift(incoming);
+        byExt.clear();
+        byKey.clear();
+        nextOneOffTasks.forEach((t, i) => {
+          if (t.externalId) byExt.set(t.externalId, i);
+          byKey.set(taskCompositeKey(t), i);
+        });
+      } else {
+        const existing = nextOneOffTasks[idx];
+        const keepDecision =
+          existing.optionalDecision !== undefined && existing.optionalDecision !== 'pending';
+        nextOneOffTasks[idx] = {
+          ...existing,
+          ...incoming,
+          id: existing.id,
+          externalId: incoming.externalId || existing.externalId,
+          completed: existing.completed,
+          isOptional: keepDecision ? existing.isOptional : (incoming.isOptional ?? existing.isOptional),
+          optionalDecision: keepDecision
+            ? existing.optionalDecision
+            : (incoming.optionalDecision ?? existing.optionalDecision),
         };
       }
     }
@@ -319,6 +380,7 @@ export function smartMergeLibrusSync(params: {
     cancelledLessons +
     addedTests +
     addedHomework +
+    addedTasks +
     addedMessages;
 
   const updatedWorkspace: LibrusWorkspaceData = {
@@ -332,6 +394,7 @@ export function smartMergeLibrusSync(params: {
     exemptions: nextExemptions,
     tests: nextTests,
     homework: nextHomework,
+    oneOffTasks: nextOneOffTasks,
     messages: nextMessages,
   };
 

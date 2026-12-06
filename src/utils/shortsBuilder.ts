@@ -9,11 +9,13 @@ import type {
   PersonalTimeBlock,
   RuleDayOfWeek,
   ScheduleExemption,
+  SchoolProject,
   SchoolTest,
   StudyPlan,
   UserSettings,
 } from '../types';
 import { tr } from './i18n';
+import { isSkippedOptional } from './librusClassifier';
 import {
   buildDailyUnpackItems,
   daysBetweenYmd,
@@ -268,6 +270,7 @@ function estimateStudyWindowForDate(params: {
   const DEFAULT_HW_BLOCK_MINS = 30;
 
   const relevantHw = homework.filter((hw) => {
+    if (isSkippedOptional(hw)) return false;
     const diff = daysBetweenYmd(date, hw.dueDate);
     return diff >= 0 && diff <= 2;
   });
@@ -589,6 +592,7 @@ export function getStudySessionsForDate(
   const sessions: StudySessionForDate[] = [];
 
   for (const test of tests) {
+    if (isSkippedOptional(test)) continue;
     const totalDays = getTestLeadDays(test, settings.majorTestLeadDays, settings.quizLeadDays);
     const daysUntilTest = daysBetweenYmd(date, test.date);
     if (daysUntilTest < 1 || daysUntilTest > totalDays) continue;
@@ -624,7 +628,7 @@ export interface MomentShortCard {
   metaLine: string;
   tone: 'neutral' | 'amber' | 'crimson' | 'emerald' | 'blue';
   completed: boolean;
-  toggleType?: 'pack' | 'smart' | 'oneoff' | 'homework' | 'study';
+  toggleType?: 'pack' | 'smart' | 'oneoff' | 'homework' | 'study' | 'project-milestone';
   toggleEntityId?: string;
   derivedTask?: DerivedSmartTask;
   testItem?: SchoolTest;
@@ -640,6 +644,9 @@ export interface MomentShortCard {
   nextSectionLabel?: string;
   personalBlockCategory?: PersonalBlockCategory;
   timeRangeLabel?: string;
+  isOptional?: boolean;
+  sourceEntityKind?: 'test' | 'homework' | 'task';
+  sourceEntityId?: string;
 }
 
 export interface MomentFeedSection {
@@ -667,6 +674,7 @@ export interface BuildMomentFeedParams {
   derivedTasks: DerivedSmartTask[];
   oneOffTasks: OneOffTask[];
   homework: HomeworkItem[];
+  projects?: SchoolProject[];
   classifiedTests: ClassifiedTest[];
   commutePlaces: CommutePlace[];
   checkedPackIds: Record<string, boolean>;
@@ -720,6 +728,7 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
     derivedTasks,
     oneOffTasks,
     homework,
+    projects = [],
     classifiedTests,
     commutePlaces,
     checkedPackIds,
@@ -729,6 +738,9 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
   } = params;
 
   const lang: AppLanguage = settings.language || 'pl';
+  const activeOneOffTasks = oneOffTasks.filter((t) => !isSkippedOptional(t));
+  const activeHomework = homework.filter((h) => !isSkippedOptional(h));
+  const activeClassifiedTests = classifiedTests.filter((t) => !isSkippedOptional(t));
   const schedule = getDaySchedule(date, timetable, exemptions);
   const placesToday = getCommutePlacesForDate(date, commutePlaces);
   const rawSections: Array<
@@ -751,8 +763,8 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
     exemptions,
     lang,
     settings,
-    homework,
-    tests: classifiedTests,
+    homework: activeHomework,
+    tests: activeClassifiedTests,
     studyPlans,
   });
   const activePersonalById = new Map<string, PersonalTimeBlock>();
@@ -1022,14 +1034,17 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
   // 2. At School
   const schoolItems: MomentShortCard[] = [];
   const schoolSecId = `sec-school-${date}`;
-  const schoolOneOffs = oneOffTasks.filter(
-    (t) =>
+  const schoolOneOffs = activeOneOffTasks.filter((t) => {
+    const effTarget = t.targetDate || t.deadlineDate;
+    if (!effTarget) return false;
+    return (
       t.location === 'at-school' &&
-      (t.targetDate === date ||
+      (effTarget === date ||
         (!t.completed &&
-          daysBetweenYmd(t.targetDate, date) >= 0 &&
-          daysBetweenYmd(date, t.deadlineDate) >= 0)),
-  );
+          daysBetweenYmd(effTarget, date) >= 0 &&
+          daysBetweenYmd(date, t.deadlineDate || effTarget) >= 0))
+    );
+  });
 
   for (const task of schoolOneOffs) {
     schoolItems.push({
@@ -1061,6 +1076,9 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
       completed: task.completed,
       toggleType: 'oneoff',
       toggleEntityId: task.id,
+      isOptional: Boolean(task.isOptional),
+      sourceEntityKind: 'task',
+      sourceEntityId: task.id,
       actionLabel: task.completed
         ? tr(lang, 'Zrobione', 'Done')
         : tr(lang, 'Oznacz zrobione', 'Mark Done'),
@@ -1118,8 +1136,8 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
     afterItems.push(buildDerivedCard(task, afterSecId, tr(lang, 'Po szkole', 'After School')));
   }
 
-  const afterSchoolOneOffs = oneOffTasks.filter(
-    (t) => t.location === 'after-school' && t.targetDate === date,
+  const afterSchoolOneOffs = activeOneOffTasks.filter(
+    (t) => t.location === 'after-school' && (t.targetDate || t.deadlineDate) === date,
   );
   for (const task of afterSchoolOneOffs) {
     afterItems.push({
@@ -1141,6 +1159,9 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
       completed: task.completed,
       toggleType: 'oneoff',
       toggleEntityId: task.id,
+      isOptional: Boolean(task.isOptional),
+      sourceEntityKind: 'task',
+      sourceEntityId: task.id,
       actionLabel: task.completed
         ? tr(lang, 'Zrobione', 'Done')
         : tr(lang, 'Oznacz zrobione', 'Mark Done'),
@@ -1201,13 +1222,13 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
     );
   }
 
-  const relevantHw = homework.filter((hw) => {
+  const relevantHw = activeHomework.filter((hw) => {
     const diff = daysBetweenYmd(date, hw.dueDate);
     return diff >= 0 && diff <= 2;
   });
 
   const dayStudySessions = showStudyBlocks
-    ? getStudySessionsForDate(date, classifiedTests, settings)
+    ? getStudySessionsForDate(date, activeClassifiedTests, settings)
     : [];
 
   let cursorMin = studyStartMin;
@@ -1254,10 +1275,58 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
       completed: hw.completed,
       toggleType: 'homework',
       toggleEntityId: hw.id,
+      isOptional: Boolean(hw.isOptional),
+      sourceEntityKind: 'homework',
+      sourceEntityId: hw.id,
       actionLabel: hw.completed
         ? tr(lang, 'Gotowe', 'Finished')
         : tr(lang, 'Oznacz zrobione', 'Mark Done'),
     });
+  }
+
+  // 4a-bis. Schedule due Project Milestones
+  for (const project of projects) {
+    for (const ms of project.milestones) {
+      const diff = daysBetweenYmd(date, ms.dueDate);
+      const shouldShow =
+        ms.dueDate === date || (!ms.completed && diff < 0 && diff >= -3);
+      if (!shouldShow) continue;
+
+      const dur = Math.max(15, ms.estimatedMinutes ?? 30);
+      const slot = findNextFreeSlot(cursorMin, dur, busyIntervals);
+      cursorMin = slot.end;
+      const startHhmm = minutesToHhmm(slot.start);
+      const endHhmm = minutesToHhmm(slot.end);
+      const rangeLabel = `${startHhmm}–${endHhmm}`;
+      const dueText =
+        diff < 0
+          ? tr(lang, 'Zaległy etap projektu', 'Overdue milestone')
+          : tr(lang, 'Etap projektu na dziś', 'Project milestone');
+
+      studyItems.push({
+        id: `feed-projms-${project.id}-${ms.id}`,
+        kind: 'homework',
+        sectionId: studySecId,
+        phaseLabel: tr(lang, 'Projekt', 'Project'),
+        timeLabel: startHhmm,
+        timeRangeLabel: rangeLabel,
+        kicker: `${project.subject} · ${project.title} · ${rangeLabel}`,
+        title: ms.title,
+        description: tr(
+          lang,
+          `Termin końcowy projektu: ${formatShortDate(project.deadlineDate, lang)}`,
+          `Final project deadline: ${formatShortDate(project.deadlineDate, lang)}`,
+        ),
+        metaLine: `${rangeLabel} · ${dueText}`,
+        tone: ms.completed ? 'emerald' : diff < 0 ? 'crimson' : 'blue',
+        completed: ms.completed,
+        toggleType: 'project-milestone',
+        toggleEntityId: `${project.id}::${ms.id}`,
+        actionLabel: ms.completed
+          ? tr(lang, 'Gotowe', 'Finished')
+          : tr(lang, 'Oznacz etap', 'Mark Step Done'),
+      });
+    }
   }
 
   const pushFreeTimeCard = (slotIdx: number, contextDescription: string) => {
@@ -1385,6 +1454,9 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
       toggleType: 'study',
       toggleEntityId: studyKey,
       testItem: test,
+      isOptional: Boolean(test.isOptional),
+      sourceEntityKind: 'test',
+      sourceEntityId: test.id,
       studyPhase: phase,
       studyDayNumber: dayNumber,
       studyTotalDays: totalDays,
@@ -1416,9 +1488,14 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
     );
   }
 
-  const homeOneOffs = oneOffTasks.filter(
-    (t) => (t.location === 'at-home' || t.location === 'anywhere') && t.targetDate === date,
-  );
+  const homeOneOffs = activeOneOffTasks.filter((t) => {
+    const effLoc = t.location || 'anywhere';
+    if (effLoc !== 'at-home' && effLoc !== 'anywhere') return false;
+    const effTarget = t.targetDate || t.deadlineDate;
+    if (!effTarget) return false;
+    const diff = daysBetweenYmd(date, effTarget);
+    return effTarget === date || (!t.completed && diff >= 0 && diff <= 2 && !t.targetDate);
+  });
   for (const task of homeOneOffs) {
     studyItems.push({
       id: `feed-oneoff-home-${task.id}`,
@@ -1432,15 +1509,20 @@ export function buildMomentFeedSections(params: BuildMomentFeedParams): MomentFe
           : tr(lang, 'W domu', 'At Home'),
       title: task.title,
       description: task.notes || '',
-      metaLine: tr(
-        lang,
-        `Do ${formatShortDate(task.deadlineDate, lang)}`,
-        `By ${formatShortDate(task.deadlineDate, lang)}`,
-      ),
+      metaLine: task.deadlineDate
+        ? tr(
+            lang,
+            `Do ${formatShortDate(task.deadlineDate, lang)}`,
+            `By ${formatShortDate(task.deadlineDate, lang)}`,
+          )
+        : '',
       tone: task.completed ? 'emerald' : 'blue',
       completed: task.completed,
       toggleType: 'oneoff',
       toggleEntityId: task.id,
+      isOptional: Boolean(task.isOptional),
+      sourceEntityKind: 'task',
+      sourceEntityId: task.id,
       actionLabel: task.completed
         ? tr(lang, 'Zrobione', 'Done')
         : tr(lang, 'Oznacz zrobione', 'Mark Done'),

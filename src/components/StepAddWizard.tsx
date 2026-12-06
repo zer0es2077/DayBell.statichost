@@ -103,6 +103,7 @@ export function StepAddWizard({
   const [subject, setSubject] = useState(initialDraft?.subject || 'Plastyka');
   const [supplies, setSupplies] = useState('');
   const [testCategory, setTestCategory] = useState('Sprawdzian');
+  const [isOptional, setIsOptional] = useState(false);
   const [exemptionKind, setExemptionKind] = useState<ExemptionKind>('skip-subject');
   const [earlyTime, setEarlyTime] = useState('11:35');
 
@@ -241,6 +242,7 @@ export function StepAddWizard({
     setTitle('');
     setNotes('');
     setSupplies('');
+    setIsOptional(false);
     setPreferredTime('auto');
     setRuleEffectText('');
     setRuleEffectItem('');
@@ -283,6 +285,8 @@ export function StepAddWizard({
           deadlineDate: placementPreview.deadlineDate,
           targetDate: placementPreview.targetDate,
           triggerTime: placementPreview.triggerTime,
+          isOptional: isOptional || undefined,
+          optionalDecision: isOptional ? 'accepted' : undefined,
         },
       });
     } else if (kind === 'homework') {
@@ -310,6 +314,8 @@ export function StepAddWizard({
           title: title.trim(),
           notes: notes.trim() || undefined,
           neededSupplies: supplyList,
+          isOptional: isOptional || undefined,
+          optionalDecision: isOptional ? 'accepted' : undefined,
         },
       });
     } else if (kind === 'test') {
@@ -327,6 +333,8 @@ export function StepAddWizard({
           title: title.trim(),
           description: notes.trim() || title.trim(),
           teacher: '',
+          isOptional: isOptional || undefined,
+          optionalDecision: isOptional ? 'accepted' : undefined,
         },
       });
     } else if (kind === 'exemption') {
@@ -550,6 +558,16 @@ export function StepAddWizard({
               ] as Array<[WizardKind, string, string]>
             ).map(([k, label, sub]) => {
               const active = kind === k;
+              const stripeClass =
+                k === 'test'
+                  ? 'border-l-[3px] border-l-rose-500'
+                  : k === 'homework'
+                    ? 'border-l-[3px] border-l-amber-500'
+                    : k === 'one-off-task'
+                      ? 'border-l-[3px] border-l-blue-500'
+                      : k === 'exemption'
+                        ? 'border-l-[3px] border-l-orange-500'
+                        : 'border-l-[3px] border-l-violet-500';
               return (
                 <button
                   key={k}
@@ -558,7 +576,7 @@ export function StepAddWizard({
                     setKind(k);
                     setStep(2);
                   }}
-                  className={`min-h-[82px] p-4 sm:p-5 text-left rounded-2xl border transition-colors flex flex-col justify-center gap-1 ${
+                  className={`min-h-[82px] p-4 sm:p-5 text-left rounded-2xl border ${stripeClass} transition-colors flex flex-col justify-center gap-1 ${
                     active
                       ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-slate-900 dark:text-zinc-50'
                       : 'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 hover:border-blue-500 text-slate-900 dark:text-zinc-50'
@@ -639,6 +657,27 @@ export function StepAddWizard({
                 ))}
               </div>
             </div>
+
+            <label className="min-h-[44px] px-3.5 py-2.5 flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isOptional}
+                onChange={(e) => setIsOptional(e.target.checked)}
+                className="h-4 w-4 accent-sky-600 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                  {tr(lang, 'Zadanie opcjonalne (dla chętnych)', 'Optional task (voluntary / extra credit)')}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {tr(
+                    lang,
+                    'Oznaczone jako opcjonalne — możesz je później łatwo pominąć w planie dnia',
+                    'Marked as optional so you can skip or restore it anytime',
+                  )}
+                </div>
+              </div>
+            </label>
           </div>
         )}
 
@@ -718,6 +757,27 @@ export function StepAddWizard({
                 className="w-full min-h-[46px] px-4 py-2.5 text-sm bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
               />
             </div>
+
+            <label className="min-h-[44px] px-3.5 py-2.5 flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isOptional}
+                onChange={(e) => setIsOptional(e.target.checked)}
+                className="h-4 w-4 accent-sky-600 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                  {tr(lang, 'Praca domowa dla chętnych (opcjonalna)', 'Optional homework (extra credit)')}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {tr(
+                    lang,
+                    'Trafi do sekcji „Opcjonalne” z możliwością pominięcia',
+                    'Appears in the Optional section and can be skipped anytime',
+                  )}
+                </div>
+              </div>
+            </label>
           </div>
         )}
 
@@ -815,6 +875,27 @@ export function StepAddWizard({
                 className="w-full resize-none px-4 py-2.5 text-sm bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
               />
             </div>
+
+            <label className="min-h-[44px] px-3.5 py-2.5 flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isOptional}
+                onChange={(e) => setIsOptional(e.target.checked)}
+                className="h-4 w-4 accent-sky-600 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                  {tr(lang, 'Opcjonalny termin (np. poprawa lub dla chętnych)', 'Optional exam / retake (voluntary)')}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {tr(
+                    lang,
+                    'Wyraźnie oznaczony jako opcjonalny z możliwością pominięcia',
+                    'Clearly labeled as Optional so you can skip or restore anytime',
+                  )}
+                </div>
+              </div>
+            </label>
           </div>
         )}
 

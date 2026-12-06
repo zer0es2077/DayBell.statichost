@@ -10,6 +10,7 @@ import type {
   TaskLocationConstraint,
 } from '../types';
 import { tr } from './i18n';
+import { detectOptionalSignal } from './librusClassifier';
 
 const POLISH_MONTHS: Record<string, number> = {
   styczen: 1,
@@ -443,11 +444,12 @@ export function buildOwnAiMessagesDigestPrompt(params: {
       '',
       'ZADANIE:',
       '1. Napisz zwięzłe, przyjazne podsumowanie najważniejszych spraw (summaryHeadline + 2–6 krótkich punktów keyTakeaways) dla kogoś, komu nie chce się czytać wszystkich długich wiadomości.',
-      '2. Wyciągnij WSZYSTKIE konkretne terminy, sprawdziany/kartkówki (tests), zadania domowe i potrzebne rzeczy do spakowania (homework), jednorazowe sprawy/zgody/opłaty (tasks) oraz zmiany w planie / odwołania / dodatkowe rzeczy do zabrania (exemptions).',
-      '3. Dla exemptions używaj wyłącznie kind: "skip-subject" (odwołana lekcja), "skip-item" (czego nie brać), "add-item" (co dodatkowego zabrać), lub "early-dismissal" (wcześniejsze wyjście ze szkoły, podaj customDismissalTime "HH:MM").',
-      '4. Dla tasks używaj priority: "urgent" lub "normal" oraz location: "at-school" | "after-school" | "at-home" | "anywhere".',
-      '5. Wszystkie daty podaj w formacie YYYY-MM-DD (przelicz "jutro", "w piątek", "za tydzień" względem dzisiejszej daty). Jeśli dana tablica nie ma elementów, zwróć pustą tablicę [].',
-      '6. Zwróć WYŁĄCZNIE poprawny obiekt JSON (bez dodatkowego komentarza przed ani po) w dokładnie poniższym formacie:',
+      '2. Rozróżniaj dokładnie kategorie: tests (TYLKO prawdziwe sprawdziany, kartkówki, odpowiedzi ustne, poprawy), homework (TYLKO prawdziwe zadania domowe i potrzebne materiały z przedmiotu), tasks (sprawy organizacyjne: zgody, opłaty, konkursy, formularze) oraz exemptions (odwołane lekcje, wcześniejsze wyjście, co dodatkowego zabrać). Wycieczki i zwykłe informacje wpisz w keyTakeaways, a nie jako zadanie domowe!',
+      '3. Dla każdego wpisu w tests, homework i tasks ustaw "isOptional": true, jeśli jest nieobowiązkowy ("dla chętnych", "dodatkowe", "poprawa", "konkurs", "konsultacje", "na 6"), albo false, jeśli jest obowiązkowy.',
+      '4. Dla exemptions używaj wyłącznie kind: "skip-subject" (odwołana lekcja), "skip-item" (czego nie brać), "add-item" (co dodatkowego zabrać), lub "early-dismissal" (wcześniejsze wyjście ze szkoły, podaj customDismissalTime "HH:MM").',
+      '5. Dla tasks używaj priority: "urgent" lub "normal" oraz location: "at-school" | "after-school" | "at-home" | "anywhere".',
+      '6. Wszystkie daty podaj w formacie YYYY-MM-DD (przelicz "jutro", "w piątek", "za tydzień" względem dzisiejszej daty). Jeśli dana tablica nie ma elementów, zwróć pustą tablicę [].',
+      '7. Zwróć WYŁĄCZNIE poprawny obiekt JSON (bez dodatkowego komentarza przed ani po) w dokładnie poniższym formacie:',
       '',
       '```json',
       schemaExample,
@@ -466,11 +468,12 @@ export function buildOwnAiMessagesDigestPrompt(params: {
     '',
     'INSTRUCTIONS:',
     '1. Write a concise, scannable TL;DR summary of the important stuff (summaryHeadline + 2–6 short keyTakeaways) so I can catch up without reading every wall of text.',
-    '2. Extract ALL concrete exams/quizzes (tests), homework and required supplies (homework), one-off errands/forms/fees (tasks), and schedule changes / cancellations / extra items to pack (exemptions).',
-    '3. For exemptions, use only kind: "skip-subject" (cancelled class), "skip-item" (leave item home), "add-item" (pack extra item), or "early-dismissal" (include customDismissalTime "HH:MM").',
-    '4. For tasks, use priority: "urgent" or "normal" and location: "at-school" | "after-school" | "at-home" | "anywhere".',
-    '5. Resolve all dates ("tomorrow", "this Friday", etc.) to strict YYYY-MM-DD relative to today. Use empty arrays [] when a section has no items.',
-    '6. Reply with ONLY valid JSON (no commentary before or after) matching this exact schema:',
+    '2. Classify accurately: tests (ONLY real exams, quizzes, oral checks, retakes), homework (ONLY subject homework & required class supplies), tasks (forms, permission slips, fees, contests), and exemptions (cancelled classes, early dismissal, extra items to pack). Put pure info/trips in keyTakeaways, NOT homework!',
+    '3. For every item in tests, homework, and tasks, set "isOptional": true if it is optional/voluntary ("dla chętnych", extra credit, optional retake, contest, office hours), or false if mandatory.',
+    '4. For exemptions, use only kind: "skip-subject" (cancelled class), "skip-item" (leave item home), "add-item" (pack extra item), or "early-dismissal" (include customDismissalTime "HH:MM").',
+    '5. For tasks, use priority: "urgent" or "normal" and location: "at-school" | "after-school" | "at-home" | "anywhere".',
+    '6. Resolve all dates ("tomorrow", "this Friday", etc.) to strict YYYY-MM-DD relative to today. Use empty arrays [] when a section has no items.',
+    '7. Reply with ONLY valid JSON (no commentary before or after) matching this exact schema:',
     '',
     '```json',
     schemaExample,
@@ -502,6 +505,7 @@ function buildDayBellDigestSchemaExample(lang: AppLanguage): string {
           category: 'Sprawdzian',
           title: 'Funkcje kwadratowe',
           description: 'Zakres materiału z wiadomości / lekcji',
+          isOptional: false,
         },
       ],
       homework: [
@@ -511,6 +515,7 @@ function buildDayBellDigestSchemaExample(lang: AppLanguage): string {
           title: 'Przynieść blok i farby na zajęcia',
           notes: 'Opcjonalne uwagi',
           neededSupplies: ['Blok rysunkowy', 'Farby'],
+          isOptional: false,
         },
       ],
       tasks: [
@@ -521,6 +526,7 @@ function buildDayBellDigestSchemaExample(lang: AppLanguage): string {
           deadlineDate: 'YYYY-MM-DD',
           targetDate: 'YYYY-MM-DD',
           location: 'at-school',
+          isOptional: false,
         },
       ],
       exemptions: [
@@ -793,12 +799,25 @@ export function parseOwnAiMessagesDigestResponse(params: {
           const title = cleanStr(obj.title, 140);
           const subject = cleanStr(obj.subject, 80) || tr(lang, 'Szkoła', 'School');
           if (!title) return null;
+          const category = cleanStr(obj.category, 40) || 'Sprawdzian';
+          const description = cleanStr(obj.description, 400) || title;
+          const explicitOpt =
+            typeof obj.isOptional === 'boolean'
+              ? obj.isOptional
+              : typeof obj.optional === 'boolean'
+                ? obj.optional
+                : undefined;
+          const isOptional =
+            explicitOpt !== undefined
+              ? explicitOpt
+              : detectOptionalSignal(category, `${title} ${description}`).isOptional;
           return {
             date: coerceYmd(obj.date, todayYmd),
             subject,
-            category: cleanStr(obj.category, 40) || 'Sprawdzian',
+            category,
             title,
-            description: cleanStr(obj.description, 400) || title,
+            description,
+            isOptional,
           };
         })
         .filter((x): x is AiCatchUpTestDraft => x !== null)
@@ -820,12 +839,23 @@ export function parseOwnAiMessagesDigestResponse(params: {
                 .slice(0, 10)
             : [];
           const notes = cleanStr(obj.notes, 300) || undefined;
+          const explicitOpt =
+            typeof obj.isOptional === 'boolean'
+              ? obj.isOptional
+              : typeof obj.optional === 'boolean'
+                ? obj.optional
+                : undefined;
+          const isOptional =
+            explicitOpt !== undefined
+              ? explicitOpt
+              : detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
           return {
             dueDate: coerceYmd(obj.dueDate ?? obj.date, todayYmd),
             subject,
             title,
             notes,
             neededSupplies: supplies,
+            isOptional,
           };
         })
         .filter((x): x is AiCatchUpHomeworkDraft => x !== null)
@@ -848,6 +878,16 @@ export function parseOwnAiMessagesDigestResponse(params: {
           const priority = obj.priority === 'urgent' ? 'urgent' : 'normal';
           const notes = cleanStr(obj.notes, 300) || undefined;
           const beforeSubject = cleanStr(obj.beforeSubject, 80) || undefined;
+          const explicitOpt =
+            typeof obj.isOptional === 'boolean'
+              ? obj.isOptional
+              : typeof obj.optional === 'boolean'
+                ? obj.optional
+                : undefined;
+          const isOptional =
+            explicitOpt !== undefined
+              ? explicitOpt
+              : detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
           return {
             title,
             notes,
@@ -856,6 +896,7 @@ export function parseOwnAiMessagesDigestResponse(params: {
             targetDate,
             location,
             beforeSubject,
+            isOptional,
           };
         })
         .filter((x): x is AiCatchUpTaskDraft => x !== null)
