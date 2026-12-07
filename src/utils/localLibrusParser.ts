@@ -9,7 +9,7 @@ import type {
   SchoolTest,
 } from '../types';
 import { addDaysYmd, daysBetweenYmd, getMondayYmd, parseYmd } from './packingEngine';
-import { classifyLibrusEntry, detectOptionalSignal } from './librusClassifier';
+import { classifyLibrusEntry, detectOptionalSignal, foldPolish } from './librusClassifier';
 
 const KNOWN_SUBJECTS: Array<{ canonical: string; patterns: string[] }> = [
   { canonical: 'Matematyka', patterns: ['matematyka', 'math', 'matma'] },
@@ -334,7 +334,9 @@ export function parseLibrusTextLocally(
         !/\d{1,2}:\d{2}/.test(line) &&
         (headingDow || /^\d{4}-\d{2}-\d{2}$/.test(line) || /^\d{1,2}[./]\d{1,2}(?:[./]20\d{2})?$/.test(line)) &&
         !detectSubject(line) &&
-        !/(sprawdzian|kartkówk|zadanie|wycieczk|odwołan|homework|test|quiz)/i.test(line)
+        !/(sprawdzian|kartkowk|klasowk|zadani|wycieczk|odwolan|homework|test|quiz|egzamin|dyktand|kolokwi|zaliczeni|diagnoz|odpowiedz|popraw)/i.test(
+          foldPolish(line),
+        )
       ) {
         if (headingDow) activeDay = headingDow;
         if (pureDate) activeContextDate = pureDate;
@@ -415,8 +417,8 @@ export function parseLibrusTextLocally(
             if (
               !rowCategory &&
               col.length <= 36 &&
-              /(sprawdzian|kartk|praca\s+klasow|zadanie|praca\s+domow|wycieczk|konkurs|popraw|odpowied|nieobecno|odwołan|informacj|inne|wydarzeni|konsultacj)/i.test(
-                col,
+              /(sprawdzian|kartk|klasowk|prac[ae]\s+(?:klasow|kontroln|pisemn|domow)|zadani|wycieczk|konkurs|popraw|odpowied|nieobecn|odwolan|informacj|inne|wydarzeni|konsultacj|test|quiz|egzamin|dyktand|zaliczeni|diagnoz|kolokwi|spr\.)/i.test(
+                foldPolish(col),
               )
             ) {
               rowCategory = col;
@@ -657,11 +659,17 @@ export function parseOwnAiJsonResponse(
     .filter((item): item is LessonSlot => item !== null);
 
   const rawHomework = Array.isArray(obj.homework) ? obj.homework.slice(0, 60) : [];
-  const homework: HomeworkItem[] = rawHomework
+  const homework: HomeworkItem[] = [];
+  const promotedTests: SchoolTest[] = [];
+
+  rawHomework
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((h, idx) => {
+    .forEach((h, idx) => {
       const title = sanitizeStr(h.title, 180, 'Praca domowa');
       const notes = sanitizeStr(h.notes, 300) || undefined;
+      const subject = sanitizeStr(h.subject, 80, 'Ogólne');
+      const dueDate = sanitizeYmd(h.dueDate ?? h.date, addDaysYmd(todayYmd, 1));
+      const cls = classifyLibrusEntry({ title, content: notes });
       const explicitOptional =
         typeof h.isOptional === 'boolean'
           ? h.isOptional
@@ -671,12 +679,28 @@ export function parseOwnAiJsonResponse(
       const isOptional =
         explicitOptional !== undefined
           ? explicitOptional
-          : detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
+          : cls.isOptional || detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
 
-      return {
+      if (cls.kind === 'exam') {
+        promotedTests.push({
+          id: `ownai-hwtest-${stamp}-${idx}`,
+          date: dueDate,
+          subject,
+          category: cls.examCategory || 'Sprawdzian',
+          title,
+          description: notes || title,
+          teacher: '',
+          source: 'librus-import',
+          isOptional,
+          optionalDecision: isOptional ? 'pending' : undefined,
+        });
+        return;
+      }
+
+      homework.push({
         id: `ownai-hw-${stamp}-${idx}`,
-        subject: sanitizeStr(h.subject, 80, 'Ogólne'),
-        dueDate: sanitizeYmd(h.dueDate ?? h.date, addDaysYmd(todayYmd, 1)),
+        subject,
+        dueDate,
         title,
         notes,
         neededSupplies: Array.isArray(h.neededSupplies)
@@ -684,45 +708,48 @@ export function parseOwnAiJsonResponse(
               .map((s) => sanitizeStr(s, 80))
               .filter(Boolean)
               .slice(0, 15)
-          : [],
+          : cls.neededSupplies,
         completed: false,
         source: 'import',
         isOptional,
         optionalDecision: isOptional ? 'pending' : undefined,
-      };
+      });
     });
 
   const rawTests = Array.isArray(obj.tests) ? obj.tests.slice(0, 40) : [];
-  const tests: SchoolTest[] = rawTests
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((t, idx) => {
-      const category = sanitizeStr(t.category, 40, 'Sprawdzian');
-      const title = sanitizeStr(t.title, 160, 'Sprawdzian');
-      const description = sanitizeStr(t.description, 400, title);
-      const explicitOptional =
-        typeof t.isOptional === 'boolean'
-          ? t.isOptional
-          : typeof t.optional === 'boolean'
-            ? t.optional
-            : undefined;
-      const isOptional =
-        explicitOptional !== undefined
-          ? explicitOptional
-          : detectOptionalSignal(category, `${title} ${description}`).isOptional;
+  const tests: SchoolTest[] = [
+    ...rawTests
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((t, idx) => {
+        const category = sanitizeStr(t.category, 40, 'Sprawdzian');
+        const title = sanitizeStr(t.title, 160, 'Sprawdzian');
+        const description = sanitizeStr(t.description, 400, title);
+        const explicitOptional =
+          typeof t.isOptional === 'boolean'
+            ? t.isOptional
+            : typeof t.optional === 'boolean'
+              ? t.optional
+              : undefined;
+        const isOptional =
+          explicitOptional !== undefined
+            ? explicitOptional
+            : detectOptionalSignal(category, `${title} ${description}`).isOptional;
 
-      return {
-        id: `ownai-test-${stamp}-${idx}`,
-        date: sanitizeYmd(t.date, addDaysYmd(todayYmd, 3)),
-        subject: sanitizeStr(t.subject, 80, 'Ogólne'),
-        category,
-        title,
-        description,
-        teacher: sanitizeStr(t.teacher, 80, ''),
-        source: 'librus-import',
-        isOptional,
-        optionalDecision: isOptional ? 'pending' : undefined,
-      };
-    });
+        return {
+          id: `ownai-test-${stamp}-${idx}`,
+          date: sanitizeYmd(t.date, addDaysYmd(todayYmd, 3)),
+          subject: sanitizeStr(t.subject, 80, 'Ogólne'),
+          category,
+          title,
+          description,
+          teacher: sanitizeStr(t.teacher, 80, ''),
+          source: 'librus-import' as const,
+          isOptional,
+          optionalDecision: isOptional ? ('pending' as const) : undefined,
+        };
+      }),
+    ...promotedTests,
+  ];
 
   const rawTasks = Array.isArray(obj.tasks)
     ? obj.tasks.slice(0, 40)

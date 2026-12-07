@@ -10,7 +10,7 @@ import type {
   TaskLocationConstraint,
 } from '../types';
 import { tr } from './i18n';
-import { detectOptionalSignal } from './librusClassifier';
+import { classifyLibrusEntry, detectOptionalSignal } from './librusClassifier';
 
 const POLISH_MONTHS: Record<string, number> = {
   styczen: 1,
@@ -824,43 +824,64 @@ export function parseOwnAiMessagesDigestResponse(params: {
         .slice(0, 20)
     : [];
 
-  const homework: AiCatchUpHomeworkDraft[] = Array.isArray(parsed.homework)
-    ? parsed.homework
-        .map((item): AiCatchUpHomeworkDraft | null => {
-          if (!item || typeof item !== 'object') return null;
-          const obj = item as Record<string, unknown>;
-          const title = cleanStr(obj.title, 160);
-          const subject = cleanStr(obj.subject, 80) || tr(lang, 'Szkoła', 'School');
-          if (!title) return null;
-          const supplies = Array.isArray(obj.neededSupplies)
-            ? obj.neededSupplies
-                .map((s) => cleanStr(s, 60))
-                .filter(Boolean)
-                .slice(0, 10)
-            : [];
-          const notes = cleanStr(obj.notes, 300) || undefined;
-          const explicitOpt =
-            typeof obj.isOptional === 'boolean'
-              ? obj.isOptional
-              : typeof obj.optional === 'boolean'
-                ? obj.optional
-                : undefined;
-          const isOptional =
-            explicitOpt !== undefined
-              ? explicitOpt
-              : detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
-          return {
-            dueDate: coerceYmd(obj.dueDate ?? obj.date, todayYmd),
+  const homework: AiCatchUpHomeworkDraft[] = [];
+  if (Array.isArray(parsed.homework)) {
+    for (const item of parsed.homework) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const title = cleanStr(obj.title, 160);
+      const subject = cleanStr(obj.subject, 80) || tr(lang, 'Szkoła', 'School');
+      if (!title) continue;
+      const supplies = Array.isArray(obj.neededSupplies)
+        ? obj.neededSupplies
+            .map((s) => cleanStr(s, 60))
+            .filter(Boolean)
+            .slice(0, 10)
+        : [];
+      const notes = cleanStr(obj.notes, 300) || undefined;
+      const dueDate = coerceYmd(obj.dueDate ?? obj.date, todayYmd);
+      const cls = classifyLibrusEntry({ title, content: notes });
+      const explicitOpt =
+        typeof obj.isOptional === 'boolean'
+          ? obj.isOptional
+          : typeof obj.optional === 'boolean'
+            ? obj.optional
+            : undefined;
+      const isOptional =
+        explicitOpt !== undefined
+          ? explicitOpt
+          : cls.isOptional || detectOptionalSignal('', `${title} ${notes ?? ''}`).isOptional;
+
+      if (cls.kind === 'exam') {
+        const dupKey = `${dueDate}|${subject.toLowerCase()}|${title.toLowerCase().slice(0, 50)}`;
+        const alreadyInTests = tests.some(
+          (t) => `${t.date}|${t.subject.toLowerCase()}|${t.title.toLowerCase().slice(0, 50)}` === dupKey,
+        );
+        if (!alreadyInTests && tests.length < 20) {
+          tests.push({
+            date: dueDate,
             subject,
+            category: cls.examCategory || 'Sprawdzian',
             title,
-            notes,
-            neededSupplies: supplies,
+            description: notes || title,
             isOptional,
-          };
-        })
-        .filter((x): x is AiCatchUpHomeworkDraft => x !== null)
-        .slice(0, 20)
-    : [];
+          });
+        }
+        continue;
+      }
+
+      if (homework.length < 20) {
+        homework.push({
+          dueDate,
+          subject,
+          title,
+          notes,
+          neededSupplies: supplies.length > 0 ? supplies : cls.neededSupplies,
+          isOptional,
+        });
+      }
+    }
+  }
 
   const tasks: AiCatchUpTaskDraft[] = Array.isArray(parsed.tasks)
     ? parsed.tasks

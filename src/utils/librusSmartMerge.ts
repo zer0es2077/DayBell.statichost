@@ -13,6 +13,7 @@ import type {
   SchoolTest,
 } from '../types';
 import { tr } from './i18n';
+import { classifyLibrusEntry } from './librusClassifier';
 
 function norm(s: string | undefined): string {
   return (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -52,6 +53,145 @@ function isLibrusManagedId(id: string | undefined, externalId: string | undefine
   return Boolean(
     (externalId && externalId.startsWith('librus-')) || (id && id.startsWith('librus-')),
   );
+}
+
+function extractLibrusRawId(prefix: 'librus-test-' | 'librus-hw-', id?: string, externalId?: string): string | null {
+  for (const val of [externalId, id]) {
+    if (val && val.startsWith(prefix)) {
+      return val.slice(prefix.length);
+    }
+  }
+  return null;
+}
+
+function isImportedHomework(h: HomeworkItem): boolean {
+  return Boolean(
+    h.source === 'import' ||
+      isLibrusManagedId(h.id, h.externalId) ||
+      h.externalId?.startsWith('classroom-') ||
+      h.id.startsWith('classroom-') ||
+      h.id.startsWith('ownai-hw-') ||
+      h.id.startsWith('loc-hw-') ||
+      h.id.startsWith('imp-hw-'),
+  );
+}
+
+/**
+ * Self-healing reconciler that cleans up previously-misclassified imported exams
+ * stuck inside `homework`:
+ * 1. If a Librus/Classroom/imported homework item shares the same raw ID or composite
+ *    (date + subject + title) as an existing test, drops the duplicate homework entry.
+ * 2. If an imported homework item classifies as an `exam` via `classifyLibrusEntry`,
+ *    promotes it into `tests` (deduplicated) and removes it from `homework`.
+ * Manually created student homework (`source === 'manual'`) is never touched.
+ */
+export function reconcileMisclassifiedExams(
+  tests: SchoolTest[],
+  homework: HomeworkItem[],
+): {
+  tests: SchoolTest[];
+  homework: HomeworkItem[];
+  promotedCount: number;
+  dedupedHomeworkCount: number;
+} {
+  const nextTests = [...tests];
+  const testByExt = new Set<string>();
+  const testByRawLibrusId = new Set<string>();
+  const testByKey = new Set<string>();
+
+  for (const t of nextTests) {
+    if (t.externalId) testByExt.add(t.externalId);
+    const rawId = extractLibrusRawId('librus-test-', t.id, t.externalId);
+    if (rawId) testByRawLibrusId.add(rawId);
+    testByKey.add(testCompositeKey(t));
+  }
+
+  const nextHomework: HomeworkItem[] = [];
+  let promotedCount = 0;
+  let dedupedHomeworkCount = 0;
+
+  for (const h of homework) {
+    if (!isImportedHomework(h)) {
+      nextHomework.push(h);
+      continue;
+    }
+
+    const rawHwId = extractLibrusRawId('librus-hw-', h.id, h.externalId);
+    const key = hwCompositeKey(h);
+
+    // 1. Already present in tests under same Librus raw ID, shared Classroom externalId, or same date/subject/title
+    if (
+      (rawHwId && testByRawLibrusId.has(rawHwId)) ||
+      (h.externalId && testByExt.has(h.externalId)) ||
+      testByKey.has(key)
+    ) {
+      dedupedHomeworkCount += 1;
+      continue;
+    }
+
+    // 2. Check whether this imported homework entry is actually an exam
+    const bracketMatch = h.notes ? /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(h.notes.trim()) : null;
+    const extractedCat = bracketMatch ? bracketMatch[1].trim() : undefined;
+    const cleanBody = bracketMatch ? bracketMatch[2].trim() : (h.notes || '').trim();
+    const cls = classifyLibrusEntry({
+      categoryName: extractedCat,
+      title: h.title,
+      content: cleanBody || h.notes,
+    });
+
+    if (cls.kind === 'exam') {
+      const canonicalTestId = rawHwId
+        ? `librus-test-${rawHwId}`
+        : h.externalId
+          ? h.externalId.startsWith('classroom-')
+            ? h.externalId
+            : `${h.externalId}-exam`
+          : `migrated-test-${h.id}`;
+
+      if (!testByExt.has(canonicalTestId) && !testByKey.has(key)) {
+        const keepDecision = h.optionalDecision && h.optionalDecision !== 'pending';
+        const isOpt = keepDecision ? h.isOptional : (h.isOptional ?? cls.isOptional);
+        const promoted: SchoolTest = {
+          id: rawHwId ? `librus-test-${rawHwId}` : `test-${h.id}`,
+          externalId: canonicalTestId,
+          date: h.dueDate,
+          subject: h.subject,
+          category: cls.examCategory || 'Sprawdzian',
+          title: h.title,
+          description: cleanBody || h.title,
+          teacher: '',
+          source: 'librus-import',
+          isOptional: isOpt,
+          optionalDecision: keepDecision
+            ? h.optionalDecision
+            : isOpt
+              ? (h.optionalDecision ?? 'pending')
+              : undefined,
+        };
+        nextTests.push(promoted);
+        testByExt.add(canonicalTestId);
+        if (rawHwId) testByRawLibrusId.add(rawHwId);
+        testByKey.add(key);
+        promotedCount += 1;
+      } else {
+        dedupedHomeworkCount += 1;
+      }
+      continue;
+    }
+
+    nextHomework.push(h);
+  }
+
+  if (promotedCount > 0) {
+    nextTests.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  return {
+    tests: nextTests,
+    homework: nextHomework,
+    promotedCount,
+    dedupedHomeworkCount,
+  };
 }
 
 export interface SmartMergeResult {
@@ -292,6 +432,14 @@ export function smartMergeLibrusSync(params: {
         };
       }
     }
+  }
+
+  // 3a. Reconcile any previously-misclassified Librus/imported exams stuck in homework
+  if (scope.tests || scope.homework) {
+    const reconciled = reconcileMisclassifiedExams(nextTests, nextHomework);
+    nextTests = reconciled.tests;
+    nextHomework = reconciled.homework;
+    addedTests += reconciled.promotedCount;
   }
 
   // 3b. Actionable One-Off School Tasks (bring item, return form, etc.)

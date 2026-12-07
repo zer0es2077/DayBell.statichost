@@ -13,6 +13,7 @@ import type {
   StudyPlan,
   TaskLocationConstraint,
 } from '../src/types.ts';
+import { classifyLibrusEntry } from '../src/utils/librusClassifier.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -592,6 +593,7 @@ export async function parsePastedLibrusContent(params: {
   const prompt = `Today is ${params.today}. Current school week Monday is ${params.weekStart}.
 The student pasted raw text copied from Librus (could be messages, school announcements, homework assignments, calendar tests, or timetable rows in Polish or English).
 Extract all distinct messages/announcements, tests/quizzes, homework (including any supplies needed!), and timetable lessons with exact YYYY-MM-DD dates and HH:MM times.
+IMPORTANT: Put EVERY sprawdzian, kartkówka, praca klasowa, klasówka, praca kontrolna, dyktando, odpowiedź ustna, test, quiz, egzamin, kolokwium, diagnoza, or zaliczenie STRICTLY in "tests" — NEVER in "homework" (even if Librus lists it under Terminarz / Zadania). Only put actual take-home assignments in "homework".
 
 Raw text:
 ${params.rawText}`;
@@ -613,8 +615,8 @@ This image is a screenshot from Librus Synergia (timetable / plan lekcji, calend
 ${params.hint ? `User hint: ${params.hint}\n` : ''}
 Carefully read EVERY visible cell/row in the screenshot and extract:
 - "lessons": EVERY visible timetable class slot across ALL columns/days shown (dayOfWeek MUST be integer 1=Poniedziałek/Mon, 2=Wtorek/Tue, 3=Środa/Wed, 4=Czwartek/Thu, 5=Piątek/Fri; date aligned to weekStart ${params.weekStart}; lessonNumber 1..10; startTime HH:MM; endTime HH:MM; subject name in Polish as shown; room; teacher; isCancelled; isSubstitution). Do NOT skip any visible class slot!
-- "homework": any visible homework assignments with subject, dueDate (YYYY-MM-DD), title, notes, and neededSupplies (any art supplies, books, materials mentioned).
-- "tests": any visible sprawdzian, kartkówka, praca klasowa, test, or quiz with date, subject, category, title, description, teacher.
+- "homework": ONLY actual take-home homework assignments with subject, dueDate (YYYY-MM-DD), title, notes, and neededSupplies (any art supplies, books, materials mentioned). NEVER put exams, quizzes, or tests here.
+- "tests": EVERY visible sprawdzian, kartkówka, praca klasowa, klasówka, praca kontrolna, odpowiedź ustna, dyktando, test, quiz, egzamin, or zaliczenie with date, subject, category, title, description, teacher.
 - "messages": any visible messages or announcements with kind ("message" | "announcement"), title, author, date, body.
 - "summary": a brief 1-sentence summary of what was extracted from the screenshot.
 
@@ -795,27 +797,56 @@ async function runStructuredImport(
     };
   });
 
-  const homework: HomeworkItem[] = (parsed.homework ?? []).map((h, i) => ({
-    id: `imp-hw-${stamp}-${i}`,
-    subject: h.subject,
-    dueDate: h.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(h.dueDate) ? h.dueDate : today,
-    title: h.title,
-    notes: h.notes || undefined,
-    neededSupplies: (h.neededSupplies ?? []).filter(Boolean),
-    completed: false,
-    source: 'import',
-  }));
+  const homework: HomeworkItem[] = [];
+  const promotedTests: SchoolTest[] = [];
 
-  const tests: SchoolTest[] = (parsed.tests ?? []).map((t, i) => ({
-    id: `imp-test-${stamp}-${i}`,
-    date: t.date,
-    subject: t.subject,
-    category: t.category || 'Sprawdzian',
-    title: t.title,
-    description: t.description || t.title,
-    teacher: t.teacher || '',
-    source: 'librus-import',
-  }));
+  (parsed.homework ?? []).forEach((h, i) => {
+    const dueDate = h.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(h.dueDate) ? h.dueDate : today;
+    const cls = classifyLibrusEntry({ title: h.title, content: h.notes });
+    if (cls.kind === 'exam') {
+      promotedTests.push({
+        id: `imp-hwtest-${stamp}-${i}`,
+        date: dueDate,
+        subject: h.subject,
+        category: cls.examCategory || 'Sprawdzian',
+        title: h.title,
+        description: h.notes || h.title,
+        teacher: '',
+        source: 'librus-import',
+        isOptional: cls.isOptional,
+        optionalDecision: cls.isOptional ? 'pending' : undefined,
+      });
+      return;
+    }
+    homework.push({
+      id: `imp-hw-${stamp}-${i}`,
+      subject: h.subject,
+      dueDate,
+      title: h.title,
+      notes: h.notes || undefined,
+      neededSupplies: Array.from(
+        new Set([...(h.neededSupplies ?? []).filter(Boolean), ...cls.neededSupplies]),
+      ),
+      completed: false,
+      source: 'import',
+      isOptional: cls.isOptional,
+      optionalDecision: cls.isOptional ? 'pending' : undefined,
+    });
+  });
+
+  const tests: SchoolTest[] = [
+    ...(parsed.tests ?? []).map((t, i) => ({
+      id: `imp-test-${stamp}-${i}`,
+      date: t.date,
+      subject: t.subject,
+      category: t.category || 'Sprawdzian',
+      title: t.title,
+      description: t.description || t.title,
+      teacher: t.teacher || '',
+      source: 'librus-import' as const,
+    })),
+    ...promotedTests,
+  ];
 
   const messages: SchoolMessage[] = (parsed.messages ?? []).map((m, i) => ({
     id: `imp-msg-${stamp}-${i}`,

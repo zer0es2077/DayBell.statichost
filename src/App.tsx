@@ -65,6 +65,7 @@ import {
   GoogleSchoolAuthError,
   GoogleSchoolScopeError,
   mergeExternalHomework,
+  mergeExternalTests,
   syncGoogleSchoolData,
   type GoogleClassroomCourse,
   type GoogleSchoolSyncSummary,
@@ -126,7 +127,11 @@ import type {
   WeeklyReviewEntry,
 } from './types';
 import { tr } from './utils/i18n';
-import { formatSyncDiffSummary, smartMergeLibrusSync } from './utils/librusSmartMerge';
+import {
+  formatSyncDiffSummary,
+  reconcileMisclassifiedExams,
+  smartMergeLibrusSync,
+} from './utils/librusSmartMerge';
 import {
   buildOwnAiMessagesDigestPrompt,
   getMessagesAfterLastRead,
@@ -406,9 +411,17 @@ export default function App() {
   const [customItems] = useState<CustomPackingItem[]>(() =>
     readStorage<CustomPackingItem[]>('librus_pack_custom_items', []),
   );
-  const [workspace, setWorkspace] = useState<LibrusWorkspaceData | null>(() =>
-    readStorage<LibrusWorkspaceData | null>('librus_pack_workspace_v2', null),
-  );
+  const [workspace, setWorkspace] = useState<LibrusWorkspaceData | null>(() => {
+    const loaded = readStorage<LibrusWorkspaceData | null>('librus_pack_workspace_v2', null);
+    if (!loaded || loaded.accountMode === 'sample') return loaded;
+    const reconciled = reconcileMisclassifiedExams(loaded.tests ?? [], loaded.homework ?? []);
+    if (reconciled.promotedCount === 0 && reconciled.dedupedHomeworkCount === 0) return loaded;
+    return {
+      ...loaded,
+      tests: reconciled.tests,
+      homework: reconciled.homework,
+    };
+  });
 
   const [digest, setDigest] = useState<DigestAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -2010,13 +2023,20 @@ export default function App() {
       const gmailMsgs = result.messages.filter((m) => m.channel === 'gmail');
 
       let addedHomework = 0;
+      let addedTests = 0;
       let addedClassroomMessages = 0;
       let addedGmailMessages = 0;
 
       setWorkspace((prev) => {
         const base = prev ?? createEmptyWorkspace(defaultWeekStart, lang);
+        const testsMerged = mergeExternalTests(base.tests, result.tests);
+        addedTests = testsMerged.addedCount;
+
         const hwMerged = mergeExternalHomework(base.homework, result.homework);
         addedHomework = hwMerged.addedCount;
+
+        const reconciled = reconcileMisclassifiedExams(testsMerged.tests, hwMerged.homework);
+        addedTests += reconciled.promotedCount;
 
         const clsMerged = mergeExternalMessages(base.messages, classroomMsgs);
         addedClassroomMessages = clsMerged.addedCount;
@@ -2026,7 +2046,8 @@ export default function App() {
 
         return {
           ...base,
-          homework: hwMerged.homework,
+          tests: reconciled.tests,
+          homework: reconciled.homework,
           messages: allMsgsMerged.messages,
         };
       });
@@ -2034,6 +2055,7 @@ export default function App() {
       const summary: GoogleSchoolSyncSummary = {
         coursesFound: result.courses.length,
         addedHomework,
+        addedTests,
         addedClassroomMessages,
         addedGmailMessages,
         syncedAt: result.syncedAt,
@@ -2042,14 +2064,14 @@ export default function App() {
       setGoogleSchoolLastSummary(summary);
       handleUpdateGoogleSchoolSettings({ lastSyncedAt: result.syncedAt });
 
-      const totalAdded = addedHomework + addedClassroomMessages + addedGmailMessages;
+      const totalAdded = addedTests + addedHomework + addedClassroomMessages + addedGmailMessages;
       showToast(
         tr(lang, 'Classroom i Gmail zsynchronizowane', 'Classroom & Gmail Synced'),
         totalAdded > 0
           ? tr(
               lang,
-              `Dodano: ${addedHomework} zadań, ${addedClassroomMessages} ogłoszeń Classroom i ${addedGmailMessages} maili Gmail.`,
-              `Added ${addedHomework} homework, ${addedClassroomMessages} Classroom notices, and ${addedGmailMessages} Gmail emails.`,
+              `Dodano: ${addedTests} sprawdzianów, ${addedHomework} zadań, ${addedClassroomMessages} ogłoszeń Classroom i ${addedGmailMessages} maili Gmail.`,
+              `Added ${addedTests} exams, ${addedHomework} homework, ${addedClassroomMessages} Classroom notices, and ${addedGmailMessages} Gmail emails.`,
             )
           : tr(
               lang,

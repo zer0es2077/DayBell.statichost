@@ -2,7 +2,9 @@ import type {
   GoogleSchoolSyncSettings,
   HomeworkItem,
   SchoolMessage,
+  SchoolTest,
 } from '../types';
+import { classifyLibrusEntry } from '../utils/librusClassifier';
 
 export interface GoogleClassroomCourse {
   id: string;
@@ -14,6 +16,7 @@ export interface GoogleClassroomCourse {
 export interface GoogleSchoolSyncSummary {
   coursesFound: number;
   addedHomework: number;
+  addedTests?: number;
   addedClassroomMessages: number;
   addedGmailMessages: number;
   syncedAt: string;
@@ -23,6 +26,7 @@ export interface GoogleSchoolSyncSummary {
 export interface GoogleSchoolSyncPayload {
   courses: GoogleClassroomCourse[];
   homework: HomeworkItem[];
+  tests: SchoolTest[];
   messages: SchoolMessage[];
   syncedAt: string;
   warnings: string[];
@@ -307,6 +311,7 @@ export async function syncGoogleSchoolData(
   const warnings: string[] = [];
   let courses: GoogleClassroomCourse[] = [];
   const homework: HomeworkItem[] = [];
+  const tests: SchoolTest[] = [];
   const messages: SchoolMessage[] = [];
   const pastCutoffYmd = addDaysYmd(todayYmd, -14);
 
@@ -343,17 +348,41 @@ export async function syncGoogleSchoolData(
                   dueClock ? `Due ${dueClock}` : '',
                   cleanDesc,
                 ].filter(Boolean);
-                homework.push({
-                  id: `classroom-hw-${course.id}-${item.id}`,
-                  externalId: `classroom-cw-${course.id}-${item.id}`,
-                  subject: course.name,
-                  dueDate: dueYmd,
-                  title: item.title.trim().slice(0, 140),
-                  notes: noteParts.join(' · ').slice(0, 800) || undefined,
-                  neededSupplies: [],
-                  completed: false,
-                  source: 'import',
+                const cleanTitle = item.title.trim().slice(0, 140);
+                const cls = classifyLibrusEntry({
+                  title: cleanTitle,
+                  content: cleanDesc,
                 });
+
+                if (cls.kind === 'exam') {
+                  tests.push({
+                    id: `classroom-test-${course.id}-${item.id}`,
+                    externalId: `classroom-cw-${course.id}-${item.id}`,
+                    date: dueYmd,
+                    subject: course.name,
+                    category: cls.examCategory || 'Sprawdzian',
+                    title: cleanTitle,
+                    description: (noteParts.join(' · ') || cleanTitle).slice(0, 800),
+                    teacher: '',
+                    source: 'librus-import',
+                    isOptional: cls.isOptional,
+                    optionalDecision: cls.isOptional ? 'pending' : undefined,
+                  });
+                } else {
+                  homework.push({
+                    id: `classroom-hw-${course.id}-${item.id}`,
+                    externalId: `classroom-cw-${course.id}-${item.id}`,
+                    subject: course.name,
+                    dueDate: dueYmd,
+                    title: cleanTitle,
+                    notes: noteParts.join(' · ').slice(0, 800) || undefined,
+                    neededSupplies: cls.neededSupplies,
+                    completed: false,
+                    source: 'import',
+                    isOptional: cls.isOptional,
+                    optionalDecision: cls.isOptional ? 'pending' : undefined,
+                  });
+                }
               } else {
                 const updatedYmd = isoToYmd(item.updateTime || item.creationTime, todayYmd);
                 if (updatedYmd < pastCutoffYmd) continue;
@@ -524,6 +553,7 @@ export async function syncGoogleSchoolData(
   return {
     courses,
     homework,
+    tests,
     messages,
     syncedAt,
     warnings,
@@ -535,6 +565,64 @@ function normHwKey(item: HomeworkItem): string {
     .trim()
     .toLowerCase()
     .slice(0, 60)}`;
+}
+
+function normTestKey(item: SchoolTest): string {
+  return `${item.date}|${item.subject.trim().toLowerCase()}|${item.title
+    .trim()
+    .toLowerCase()
+    .slice(0, 60)}`;
+}
+
+/**
+ * Idempotently merges synced Classroom quizzes/tests into the existing Tests list,
+ * preserving shared notes and user optional decisions.
+ */
+export function mergeExternalTests(
+  existing: SchoolTest[],
+  incoming: SchoolTest[],
+): { tests: SchoolTest[]; addedCount: number } {
+  const next = [...existing];
+  const byExt = new Map<string, number>();
+  const byKey = new Map<string, number>();
+
+  next.forEach((t, idx) => {
+    if (t.externalId) byExt.set(t.externalId, idx);
+    byKey.set(normTestKey(t), idx);
+  });
+
+  let addedCount = 0;
+  const fresh: SchoolTest[] = [];
+
+  for (const item of incoming) {
+    const idx =
+      (item.externalId !== undefined ? byExt.get(item.externalId) : undefined) ??
+      byKey.get(normTestKey(item));
+
+    if (idx === undefined) {
+      addedCount += 1;
+      fresh.push(item);
+      if (item.externalId) byExt.set(item.externalId, -1);
+      byKey.set(normTestKey(item), -1);
+    } else if (idx >= 0) {
+      const prev = next[idx];
+      const keepDecision =
+        prev.optionalDecision !== undefined && prev.optionalDecision !== 'pending';
+      next[idx] = {
+        ...prev,
+        ...item,
+        id: prev.id,
+        sharedNotes: prev.sharedNotes,
+        isOptional: keepDecision ? prev.isOptional : (item.isOptional ?? prev.isOptional),
+        optionalDecision: keepDecision
+          ? prev.optionalDecision
+          : (item.optionalDecision ?? prev.optionalDecision),
+      };
+    }
+  }
+
+  const combined = [...fresh, ...next].sort((a, b) => a.date.localeCompare(b.date));
+  return { tests: combined, addedCount };
 }
 
 /**

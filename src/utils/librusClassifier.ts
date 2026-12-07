@@ -52,47 +52,55 @@ export function extractSuppliesFromLibrusText(text: string): string[] {
   return found.slice(0, 8);
 }
 
+export function foldPolish(text: string): string {
+  return (text || '')
+    .replace(/[łŁ]/g, (ch) => (ch === 'Ł' ? 'L' : 'l'))
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 const OPTIONAL_SIGNAL_PATTERNS: Array<{ reasonPl: string; reasonEn: string; regex: RegExp }> = [
   {
     reasonPl: 'Dla chętnych',
     reasonEn: 'For volunteers',
-    regex: /\b(dla\s+ch[eę]tnych|ch[eę]tni|ch[eę]tne|dobrowoln\w*|nieobowi[aą]zkow\w*|fakultatywn\w*|opcjonaln\w*|optional|voluntary)\b/i,
+    regex: /\b(dla\s+chetnych|chetni|chetne|dobrowoln\w*|nieobowiazkow\w*|fakultatywn\w*|opcjonaln\w*|optional|voluntary)\b/i,
   },
   {
     reasonPl: 'Zadanie dodatkowe / na ocenę celującą',
     reasonEn: 'Extra credit / bonus',
-    regex: /\b(zadanie\s+dodatkow\w*|praca\s+dodatkow\w*|dodatkow[ea]\s+(zadani|prac|punkt|ocen)|na\s+(sz[oó]stk[eę]|6|ocen[eę]\s+celuj[aą]c[aą]|celuj[aą]cy|plusa)|extra\s+credit|bonus\s+(task|work|points?))\b/i,
+    regex: /\b(zadanie\s+dodatkow\w*|praca\s+dodatkow\w*|dodatkow[ea]\s+(zadani|prac|punkt|ocen)|na\s+(szostk[ea]|6|ocen[ea]\s+celujac[ea]|celujacy|plusa)|extra\s+credit|bonus\s+(task|work|points?))\b/i,
   },
   {
     reasonPl: 'Poprawa oceny / termin poprawkowy',
     reasonEn: 'Optional retake',
-    regex: /\b(popraw(a|ka|ki|kowy|kow[aą]|ianie)\b|retake|resit|make[- ]?up\s+(test|exam|quiz))\b/i,
+    regex: /\b(popraw(?:a|ka|ki|ke|y|kowy|kowa|owe|ianie)|retake|resit|make[- ]?up\s+(?:test|exam|quiz))\b/i,
   },
   {
     reasonPl: 'Konkurs / olimpiada',
     reasonEn: 'Contest / olympiad',
-    regex: /\b(konkurs\w*|olimpiad\w*|turniej\w*|zawod(y|[oó]w)\s+sportow|competition|olympiad)\b/i,
+    regex: /\b(konkurs\w*|olimpiad\w*|turniej\w*|zawod(?:y|ow)\s+sportow\w*|competition|olympiad)\b/i,
   },
   {
     reasonPl: 'Konsultacje / kółko zainteresowań',
     reasonEn: 'Office hours / club',
-    regex: /\b(konsultacj\w*|k[oó][lł]k(o|a)\b|zaj[eę]cia\s+dodatkow|zaj[eę]cia\s+wyr[oó]wnawcz|office\s+hours|after[- ]?school\s+club)\b/i,
+    regex: /\b(konsultacj\w*|kolk(?:o|a)|zajecia\s+dodatkow\w*|zajecia\s+wyrownawcz\w*|office\s+hours|after[- ]?school\s+club)\b/i,
   },
 ];
 
 const MANDATORY_OVERRIDE_RE =
-  /\b(obowi[aą]zkow[eay]|dla\s+wszystkich|wszyscy\s+uczniowie|mandatory|required\s+for\s+all)\b/i;
+  /\b(obowiazkow[eay]|dla\s+wszystkich|wszyscy\s+uczniowie|mandatory|required\s+for\s+all)\b/i;
 
 export function detectOptionalSignal(
   categoryName: string,
   text: string,
 ): { isOptional: boolean; reason?: string } {
-  const combined = `${categoryName || ''} ${text || ''}`.trim();
+  const combined = foldPolish(`${categoryName || ''} ${text || ''}`).trim();
   if (!combined) return { isOptional: false };
 
   // Explicit mandatory wording beats weak optional keywords unless "dla chętnych" / "nieobowiązkowe" is explicitly stated
   const explicitVoluntary =
-    /\b(dla\s+ch[eę]tnych|nieobowi[aą]zkow\w*|dobrowoln\w*|opcjonaln\w*|optional|extra\s+credit|voluntary)\b/i.test(
+    /\b(dla\s+chetnych|nieobowiazkow\w*|dobrowoln\w*|opcjonaln\w*|optional|extra\s+credit|voluntary)\b/i.test(
       combined,
     );
   if (!explicitVoluntary && MANDATORY_OVERRIDE_RE.test(combined)) {
@@ -107,56 +115,79 @@ export function detectOptionalSignal(
   return { isOptional: false };
 }
 
-// Strong Librus Terminarz category rules (checked BEFORE noisy body text)
+// All regexes below run against foldPolish(...) (pure ASCII lowercase) so \b word boundaries work reliably on Polish inflections.
+
+// Strong Librus Terminarz category rules
 const CATEGORY_EXEMPTION_RE =
-  /\b(nieobecno[sś][cć]\s+nauczyciela|odwo[lł]an|dzie[nń]\s+wolny|dni\s+wolne|dzie[nń]\s+dyrektorski|skr[oó]cone\s+lekcje|zwolnienie\s+z\s+lekcji|zast[eę]pstw)/i;
+  /\b(nieobecnosc\s+nauczyciela|odwolan\w*|dzien\s+wolny|dni\s+wolne|dzien\s+dyrektorski|skrocone\s+lekcje|zwolnienie\s+z\s+lekcji|zastepstw\w*)\b/i;
 
 const CATEGORY_NOTICE_RE =
-  /\b(wycieczk|wyj[sś]ci[ae]|apel|akademia|zebrani|wywiad[oó]wk|wydarzeni|imprez|uroczysto[sś]|dzie[nń]\s+(otwarty|sportu|wiosny|nauczyciela|edukacji|dziecka|kobiet|ch[lł]opaka)|kino|teatr|muzeum|warsztat|spotkani|informacj|og[lł]oszeni|przypomnieni|inne|konsultacj|k[oó][lł]k|konkurs|olimpiad|zawody|turniej|pr[oó]ba|dy[zż]ur|szczepieni|badani|fotograf|zdj[eę]ci)/i;
+  /\b(wycieczk\w*|wyjsci[ae]|apel\w*|akademi\w*|zebrani\w*|wywiadowk\w*|wydarzeni\w*|imprez\w*|uroczystosc\w*|dzien\s+(?:otwarty|sportu|wiosny|nauczyciela|edukacji|dziecka|kobiet|chlopaka)|kino|teatr|muzeum|warsztat\w*|spotkani\w*|informacj\w*|ogloszeni\w*|przypomnieni\w*|inne\w*|terminarz|lekcj[ae]|klas[ae]|konsultacj\w*|kolk\w*|konkurs\w*|olimpiad\w*|zawody|turniej\w*|prob[ay]|dyzur\w*|szczepieni\w*|badani\w*|fotograf\w*|zdjeci\w*)\b/i;
+
+const CATEGORY_STRICT_EVENT_RE =
+  /\b(wycieczk\w*|wyjsci[ae]|apel\w*|akademi\w*|zebrani\w*|wywiadowk\w*|imprez\w*|uroczystosc\w*|kino|teatr|muzeum|konkurs\w*|olimpiad\w*|zawody|turniej\w*|dyzur\w*|szczepieni\w*|badani\w*|fotograf\w*|zdjeci\w*|konsultacj\w*|kolk\w*)\b/i;
 
 const CATEGORY_EXAM_RE =
-  /\b(sprawdzian|kartk[oó]wk|praca\s+klasowa|klas[oó]wk|test\b|quiz|kolokwium|odpowied[zź]\s*ustn|odpowied[zź]|egzamin|zaliczeni|diagnoz|dyktando|popraw(a|ka)\s*(sprawdzian|kartk|klas[oó]wk|ocen)?|pr[oó]bn(a|y)\s+(matur|egzamin))/i;
+  /(?:\b(?:sprawdzian\w*|kartkowk\w*|prac[aeiy]\s+klasow\w*|klasowk\w*|prac[aeiy]\s+kontroln\w*|prac[aeiy]\s+pisemn\w*|wypracowani\w*\s+klasow\w*|rozprawk\w*\s+klasow\w*|test(?:y|u|em|ow|ie)?|quiz\w*|kolokwi\w*|odpowiedz\w*|pytani[ae]\s+ustn\w*|egzamin\w*|zaliczeni\w*|diagnoz\w*|dyktand\w*|popraw(?:a|ka|ki|ke|y|kowy|kowa|owe|ianie)?(?:\s+(?:sprawdzian\w*|kartkowk\w*|klasowk\w*|test\w*|ocen\w*|dzial\w*))?|probn[aeiy]\s+(?:matur\w*|egzamin\w*)|matur\w*\s+probn\w*|exam\w*|midterm\w*|final\s+exam\w*|oral\s+(?:exam|test|quiz)|written\s+(?:exam|test)|class\s+test|unit\s+test|chapter\s+test|vocab(?:ulary)?\s+test|spelling\s+test)\b|(?:\bspr\.|\bkartk\.)(?=\s|$|[,;:\-()]))/i;
 
 const CATEGORY_HOMEWORK_RE =
-  /\b(zadanie\s*domow|praca\s*domow|zadanie\b|homework|\bhw\b|projekt|prezentacj|referat|wypracowani|esej|rozprawk|lektur|zeszyt\s+[cć]wicze[nń]|karta\s+pracy)/i;
+  /\b(zadani[ae]\s*domow\w*|prac[ae]\s*domow\w*|zadani[ae]\b|homework|hw|projekt\w*|prezentacj\w*|referat\w*|wypracowani\w*|esej\w*|rozprawk\w*|lektur\w*|zeszyt\s+cwiczen|kart[ae]\s+pracy)\b/i;
 
 const CATEGORY_TASK_RE =
-  /\b(zgoda|zgod[eęy]\s+rodzic|wp[lł]at|sk[lł]adk|op[lł]at|podpis|o[sś]wiadczeni|deklaracj|oddani|zwrot\s+ksi[aą][zż]|legitymacj|dokument|za[sś]wiadczeni|permission\s+slip|bring\s+money|fee)\b/i;
+  /\b(zgod[aey]|zgod[aey]\s+rodzic\w*|wplat\w*|skladk\w*|oplat\w*|podpis\w*|oswiadczeni\w*|deklaracj\w*|oddani\w*|zwrot\s+ksiaz\w*|legitymacj\w*|dokument\w*|zaswiadczeni\w*|permission\s+slip|bring\s+money|fee)\b/i;
 
-// Body-level patterns when Librus category is generic ("Inne", "Zadanie", empty, or pasted text)
+// Body-level patterns (tested against foldPolish(fullText))
 const BODY_EXEMPTION_RE =
-  /\b(nieobecno[sś][cć]\s+nauczyciela|lekcj[aei]\s+odwo[lł]an|odwo[lł]an[ae]\s+(lekcj|zaj[eę]ci|wf)|nie\s+ma\s+(lekcji|wf|zaj[eę][cć])|dzie[nń]\s+wolny|skr[oó]cone\s+lekcje|wcze[sś]niejsze\s+wyj[sś]cie)\b/i;
+  /\b(nieobecnosc\s+nauczyciela|lekcj[aei]\s+odwolan\w*|odwolan[ae]\s+(?:lekcj\w*|zajeci\w*|wf)|nie\s+ma\s+(?:lekcji|wf|zajec)|dzien\s+wolny|skrocone\s+lekcje|wczesniejsze\s+wyjscie)\b/i;
 
 const BODY_EXAM_RE =
-  /\b(sprawdzian\w*|kartk[oó]wk\w*|praca\s+klasow\w*|klas[oó]wk\w*|kolokwium|dyktando|odpowied[zź]\s+ustn\w*|pytanie\s+ustne|egzamin\w*|pr[oó]bn[ay]\s+(matur|egzamin)|zaliczeni[ae]|diagnoz[ay]|popraw[aek]\s+(sprawdzian|kartk|test|dzia[lł])|\bquiz\b|\bexam\b|\btest\s+(z|ze|on|from)\b)\b/i;
+  /(?:\b(?:sprawdzian\w*|kartkowk\w*|prac[aeiy]\s+klasow\w*|klasowk\w*|prac[aeiy]\s+kontroln\w*|wypracowani\w*\s+klasow\w*|rozprawk\w*\s+klasow\w*|kolokwi\w*|dyktand\w*|odpowiedz\w*\s+ustn\w*|odpowiedz\s+(?:z|ze|na\s+ocene)\b|pytani[ae]\s+ustn\w*|egzamin\w*|probn[aeiy]\s+(?:matur\w*|egzamin\w*)|matur\w*\s+probn\w*|zaliczeni[aeu]|diagnoz[aey]|popraw[aekiy]\s+(?:sprawdzian\w*|kartkowk\w*|klasowk\w*|test\w*|dzial\w*|ocen\w*)|quiz\w*|exam\w*|midterm\w*|final\s+exam\w*|test(?:y|u|em|ow|ie)?)\b|(?:\bspr\.|\bkartk\.)(?=\s|$|[,;:\-()]))/i;
+
+// Guard so homework that merely prepares FOR an upcoming exam stays homework (not an exam itself)
+const HOMEWORK_PREP_FOR_EXAM_RE =
+  /\b(?:(?:zadani[ae]\s+domow\w*|prac[ae]\s+domow\w*|przygotowani[ae]|przygotowac\s+sie|powtork\w*|powtorz\w*|cwiczeni\w*|zad\.\s*\d+|str\.\s*\d+|strona\s+\d+|zeszyt\w*|kart[ae]\s+pracy|arkusz\w*)\b[^.\n]{0,45}\b(?:do|przed|na)\s+(?:sprawdzian\w*|kartkowk\w*|klasowk\w*|test\w*|egzamin\w*|dyktand\w*|odpowiedz\w*|zaliczeni\w*|quiz\w*)|(?:rozwiazac|zrobic|wykonac|uzupelnic|przerobic|wydrukowac)\s+(?:w\s+domu\s+)?(?:test\w*|arkusz\w*|zadani\w*|cwiczeni\w*)\s+(?:w\s+(?:domu|zeszycie|cwiczeniach|podreczniku)|na\s+str\.|ze\s+str\.|z\s+podrecznika|z\s+cwiczen|online|jako\s+(?:zadanie|praca)\s+domow\w*)|(?:homework|practice|worksheet|review|study\s+sheet|prep(?:aration)?|exercises?)\b[^.\n]{0,40}\b(?:for|before)\s+(?:the\s+)?(?:test|exam|quiz|midterm))\b/i;
 
 const BODY_TASK_RE =
-  /\b(zgoda\s+rodzic|podpisan[aąe]\s+zgod|wp[lł]aci[cć]|sk[lł]adk[aęi]|op[lł]at[aęy]\s+za|odda[cć]\s+(ksi[aą][zż]k|zgod|podr[eę]cznik|pieni[aą]dze)|przynie[sś][cć]\s+(zgod|pieni[aą]dze|zdj[eę]ci|legitymacj)|permission\s+slip|sign\s+form)\b/i;
+  /\b(zgoda\s+rodzic\w*|podpisan[ae]\s+zgod\w*|wplacic|skladk[aei]|oplat[aey]\s+za|oddac\s+(?:ksiazk\w*|zgod\w*|podrecznik\w*|pieniadz\w*)|przyniesc\s+(?:zgod\w*|pieniadz\w*|zdjeci\w*|legitymacj\w*)|permission\s+slip|sign\s+form)\b/i;
 
 const BODY_HOMEWORK_RE =
-  /\b(zadanie\s+domow\w*|praca\s+domow\w*|zad\.\s*\d+|str\.\s*\d+|\bstrona\s+\d+|\b[cć]w\.\s*\d+|rozwi[aą]za[cć]|napisa[cć]\s+(wypracowani|rozprawk|esej|list|opowiadani|notatk)|przygotowa[cć]\s+(prezentacj|projekt|referat|plakat|makieta)|przeczyta[cć]\s+(lektur|rozdzia[lł]|tekst|str)|nauczy[cć]\s+si[eę]\s+(wiersz|s[lł][oó]wek|na\s+pami[eę][cć])|przynie[sś][cć]\s+(blok|farb|kredk|cyrkiel|linijk|no[zż]yczk|klej|str[oó]j|atlas|kalkulator|materia[lł])|homework|\bhw\b|worksheet|essay|read\s+chapter)\b/i;
+  /\b(zadani[ae]\s+domow\w*|prac[ae]\s+domow\w*|zad\.\s*\d+|str\.\s*\d+|strona\s+\d+|cw\.\s*\d+|rozwiazac|napisac\s+(?:wypracowani\w*|rozprawk\w*|esej\w*|list|opowiadani\w*|notatk\w*)|przygotowac\s+(?:prezentacj\w*|projekt\w*|referat\w*|plakat\w*|makiet\w*)|przeczytac\s+(?:lektur\w*|rozdzial\w*|tekst\w*|str)|nauczyc\s+sie\s+(?:wiersz\w*|slowek|na\s+pamiec)|przyniesc\s+(?:blok\w*|farb\w*|kredk\w*|cyrkiel|linijk\w*|nozyczk\w*|klej|stroj|atlas|kalkulator|material\w*)|homework|hw|worksheet|essay|read\s+chapter)\b/i;
 
 const BODY_NOTICE_RE =
-  /\b(wycieczk\w*|wyj[sś]cie\s+(do|na)|apel\b|akademia|zebranie\s+z\s+rodzic|wywiad[oó]wk|uroczysto[sś][cć]|dzie[nń]\s+(otwarty|sportu|wiosny|nauczyciela)|kino\b|teatr\b|muzeum\b|warsztaty|spotkanie\s+z|zbi[oó]rka\s+o\s+godz|informuj[eę]|przypominam\s+o\s+(zebrani|wycieczce|stroju\s+galowym)|dy[zż]ur|szczepieni)\b/i;
+  /\b(wycieczk\w*|wyjscie\s+(?:do|na)|apel|akademia|zebranie\s+z\s+rodzic\w*|wywiadowk\w*|uroczystosc\w*|dzien\s+(?:otwarty|sportu|wiosny|nauczyciela)|kino|teatr|muzeum|warsztaty|spotkanie\s+z|zbiorka\s+o\s+godz|informuje|przypominam\s+o\s+(?:zebrani\w*|wycieczc\w*|stroju\s+galowym)|dyzur\w*|szczepieni\w*)\b/i;
+
+const GENERIC_NON_EXAM_CATEGORY_RE =
+  /^(?:zadani[ae](?:\s+domow\w*|\s+na\s+lekcji)?|prac[ae]\s+domow\w*|homework|hw|inne|wydarzeni\w*|terminarz|informacj\w*|przypomnieni\w*|lekcj[ae]|klas[ae]|ogolne|szkola)$/i;
+
+export function isExamPrepHomeworkText(text: string): boolean {
+  return HOMEWORK_PREP_FOR_EXAM_RE.test(foldPolish(text));
+}
 
 function inferExamSubcategory(categoryName: string, content: string): string {
-  const combined = `${categoryName} ${content}`.toLowerCase();
-  if (/popraw(a|k)/i.test(combined)) return 'Poprawa';
-  if (/kartk[oó]wk/i.test(combined)) return 'Kartkówka';
-  if (/praca\s+klasowa|klas[oó]wk/i.test(combined)) return 'Praca klasowa';
-  if (/odpowied[zź]|ustn/i.test(combined)) return 'Odpowiedź ustna';
-  if (/dyktando/i.test(combined)) return 'Dyktando';
-  if (/egzamin|matur/i.test(combined)) return 'Egzamin';
-  if (/quiz/i.test(combined)) return 'Quiz';
-  if (/zaliczeni/i.test(combined)) return 'Zaliczenie';
-  return categoryName.trim() && !/^(zadanie|inne|wydarzenie|terminarz)$/i.test(categoryName.trim())
-    ? categoryName.trim().slice(0, 40)
+  const combined = foldPolish(`${categoryName} ${content}`);
+  if (/\bpopraw(?:a|ka|ki|ke|y|kow\w*)\b/i.test(combined)) return 'Poprawa';
+  if (/\bkartkowk\w*\b|\bkartk\.(?=\s|$|[,;:\-()])/i.test(combined)) return 'Kartkówka';
+  if (/\bprac[aeiy]\s+klasow\w*|\bklasowk\w*\b/i.test(combined)) return 'Praca klasowa';
+  if (/\bprac[aeiy]\s+kontroln\w*/i.test(combined)) return 'Praca kontrolna';
+  if (/\bodpowiedz\w*|\bustn\w*/i.test(combined)) return 'Odpowiedź ustna';
+  if (/\bdyktand\w*\b/i.test(combined)) return 'Dyktando';
+  if (/\begzamin\w*|\bmatur\w*/i.test(combined)) return 'Egzamin';
+  if (/\bdiagnoz\w*\b/i.test(combined)) return 'Diagnoza';
+  if (/\bquiz\w*\b/i.test(combined)) return 'Quiz';
+  if (/\bzaliczeni\w*\b/i.test(combined)) return 'Zaliczenie';
+  if (/\bkolokwi\w*\b/i.test(combined)) return 'Kolokwium';
+  if (/\bsprawdzian\w*\b|\bspr\.(?=\s|$|[,;:\-()])/i.test(combined)) return 'Sprawdzian';
+  if (/\btest(?:y|u|em|ow|ie)?\b/i.test(combined)) return 'Test';
+
+  const trimmedCat = categoryName.trim();
+  return trimmedCat && !GENERIC_NON_EXAM_CATEGORY_RE.test(foldPolish(trimmedCat))
+    ? trimmedCat.slice(0, 40)
     : 'Sprawdzian';
 }
 
 /**
  * Shared 5-way classifier for Librus Terminarz entries, pasted Librus text,
- * bookmarklet payloads, and Own-AI extractions.
+ * bookmarklet payloads, Google Classroom assignments, and Own-AI extractions.
  * Accurately separates Exams, Homework, Action Tasks, School Notices/Events,
  * and Lesson Cancellations/Exemptions — and detects Optional vs. Mandatory items.
  */
@@ -169,13 +200,16 @@ export function classifyLibrusEntry(params: {
   const title = (params.title || '').trim();
   const body = (params.content || '').trim();
   const fullText = [title, body].filter(Boolean).join(' ').trim();
+  const foldCat = foldPolish(cat);
+  const foldFull = foldPolish(fullText);
   const supplies = extractSuppliesFromLibrusText(fullText);
   const optional = detectOptionalSignal(cat, fullText);
+  const isPrepHomework = HOMEWORK_PREP_FOR_EXAM_RE.test(foldFull);
 
   // 1. Check explicit Librus category first (highest signal!)
-  if (cat) {
-    if (CATEGORY_EXEMPTION_RE.test(cat)) {
-      const earlyDismissal = /skr[oó]con|wcze[sś]niejsz/i.test(`${cat} ${fullText}`);
+  if (foldCat) {
+    if (CATEGORY_EXEMPTION_RE.test(foldCat)) {
+      const earlyDismissal = /skrocon|wczesniejsz/i.test(`${foldCat} ${foldFull}`);
       return {
         kind: 'exemption',
         exemptionKind: earlyDismissal ? 'early-dismissal' : 'skip-subject',
@@ -184,17 +218,23 @@ export function classifyLibrusEntry(params: {
       };
     }
 
-    if (CATEGORY_EXAM_RE.test(cat)) {
-      return {
-        kind: 'exam',
-        examCategory: inferExamSubcategory(cat, fullText),
-        isOptional: optional.isOptional,
-        optionalReason: optional.reason,
-        neededSupplies: supplies,
-      };
+    if (CATEGORY_EXAM_RE.test(foldCat)) {
+      // Only demote "praca pisemna" if the body explicitly says it is take-home homework
+      const isWrittenWorkHomework =
+        /\bprac[aeiy]\s+pisemn\w*\b/i.test(foldCat) &&
+        /\b(praca\s+domow\w*|zadanie\s+domow\w*|w\s+domu|homework)\b/i.test(foldFull);
+      if (!isWrittenWorkHomework) {
+        return {
+          kind: 'exam',
+          examCategory: inferExamSubcategory(cat, fullText),
+          isOptional: optional.isOptional,
+          optionalReason: optional.reason,
+          neededSupplies: supplies,
+        };
+      }
     }
 
-    if (CATEGORY_TASK_RE.test(cat)) {
+    if (CATEGORY_TASK_RE.test(foldCat)) {
       return {
         kind: 'task',
         isOptional: optional.isOptional,
@@ -204,10 +244,20 @@ export function classifyLibrusEntry(params: {
     }
 
     // Notice/Event category (e.g., Wycieczka, Apel, Zebranie, Konkurs, Konsultacje, Informacja, Inne)
-    if (CATEGORY_NOTICE_RE.test(cat)) {
-      // Exception: if a "Konkurs" or "Inne" explicitly talks about a test or homework
-      if (/^(inne|informacj|przypomnieni)/i.test(cat)) {
-        if (BODY_EXAM_RE.test(fullText)) {
+    if (CATEGORY_NOTICE_RE.test(foldCat)) {
+      // If it's a voluntary contest/olympiad/extra activity, classify as an Optional Task so student can opt in!
+      if (/\b(konkurs\w*|olimpiad\w*|turniej\w*|zawody)\b/i.test(foldCat)) {
+        return {
+          kind: 'task',
+          isOptional: true,
+          optionalReason: optional.reason || 'Konkurs / olimpiada',
+          neededSupplies: supplies,
+        };
+      }
+      // Generic/container notice categories (Inne, Informacja, Przypomnienie, Wydarzenie, Terminarz, Lekcja, Klasa)
+      // often hold exams or homework entered by teachers in Librus Terminarz.
+      if (!CATEGORY_STRICT_EVENT_RE.test(foldCat)) {
+        if (!isPrepHomework && BODY_EXAM_RE.test(foldFull)) {
           return {
             kind: 'exam',
             examCategory: inferExamSubcategory('', fullText),
@@ -216,7 +266,7 @@ export function classifyLibrusEntry(params: {
             neededSupplies: supplies,
           };
         }
-        if (BODY_TASK_RE.test(fullText)) {
+        if (BODY_TASK_RE.test(foldFull)) {
           return {
             kind: 'task',
             isOptional: optional.isOptional,
@@ -224,7 +274,7 @@ export function classifyLibrusEntry(params: {
             neededSupplies: supplies,
           };
         }
-        if (BODY_HOMEWORK_RE.test(fullText)) {
+        if (BODY_HOMEWORK_RE.test(foldFull)) {
           return {
             kind: 'homework',
             isOptional: optional.isOptional,
@@ -232,15 +282,6 @@ export function classifyLibrusEntry(params: {
             neededSupplies: supplies,
           };
         }
-      }
-      // If it's a voluntary contest/olympiad/extra activity, classify as an Optional Task so student can opt in!
-      if (/\b(konkurs|olimpiad|turniej|zawody)\b/i.test(cat)) {
-        return {
-          kind: 'task',
-          isOptional: true,
-          optionalReason: optional.reason || 'Konkurs / olimpiada',
-          neededSupplies: supplies,
-        };
       }
       return {
         kind: 'notice',
@@ -250,29 +291,31 @@ export function classifyLibrusEntry(params: {
       };
     }
 
-    if (CATEGORY_HOMEWORK_RE.test(cat)) {
-      // Even under generic "Zadanie", teachers sometimes write "Sprawdzian z działu 4" or "Wycieczka"
-      if (/^zadanie$/i.test(cat)) {
-        if (BODY_EXAM_RE.test(fullText)) {
-          return {
-            kind: 'exam',
-            examCategory: inferExamSubcategory('', fullText),
-            isOptional: optional.isOptional,
-            optionalReason: optional.reason,
-            neededSupplies: supplies,
-          };
-        }
-        if (BODY_EXEMPTION_RE.test(fullText)) {
+    if (CATEGORY_HOMEWORK_RE.test(foldCat)) {
+      // Teachers in Librus frequently file exams/quizzes under "Zadanie", "Zadanie domowe",
+      // "Praca domowa", or "Wypracowanie" — promote clear exam entries unless it's prep homework!
+      if (!isPrepHomework && BODY_EXAM_RE.test(foldFull)) {
+        return {
+          kind: 'exam',
+          examCategory: inferExamSubcategory('', fullText),
+          isOptional: optional.isOptional,
+          optionalReason: optional.reason,
+          neededSupplies: supplies,
+        };
+      }
+      // Under generic "Zadanie", teachers also sometimes enter cancellations, notices, or action tasks
+      if (/^zadani[ae]$/i.test(foldCat)) {
+        if (BODY_EXEMPTION_RE.test(foldFull)) {
           return {
             kind: 'exemption',
-            exemptionKind: /skr[oó]con|wcze[sś]niejsz/i.test(fullText)
+            exemptionKind: /skrocon|wczesniejsz/i.test(foldFull)
               ? 'early-dismissal'
               : 'skip-subject',
             isOptional: false,
             neededSupplies: [],
           };
         }
-        if (BODY_NOTICE_RE.test(fullText) && !BODY_HOMEWORK_RE.test(fullText)) {
+        if (BODY_NOTICE_RE.test(foldFull) && !BODY_HOMEWORK_RE.test(foldFull)) {
           return {
             kind: 'notice',
             isOptional: optional.isOptional,
@@ -280,7 +323,7 @@ export function classifyLibrusEntry(params: {
             neededSupplies: supplies,
           };
         }
-        if (BODY_TASK_RE.test(fullText) && !BODY_HOMEWORK_RE.test(fullText)) {
+        if (BODY_TASK_RE.test(foldFull) && !BODY_HOMEWORK_RE.test(foldFull)) {
           return {
             kind: 'task',
             isOptional: optional.isOptional,
@@ -298,11 +341,11 @@ export function classifyLibrusEntry(params: {
     }
   }
 
-  // 2. Fallback to body-text classification (pasted Librus lines, generic categories, etc.)
-  if (BODY_EXEMPTION_RE.test(fullText)) {
+  // 2. Fallback to body-text classification (pasted Librus lines, generic categories, Classroom, etc.)
+  if (BODY_EXEMPTION_RE.test(foldFull)) {
     return {
       kind: 'exemption',
-      exemptionKind: /skr[oó]con|wcze[sś]niejsz/i.test(fullText)
+      exemptionKind: /skrocon|wczesniejsz/i.test(foldFull)
         ? 'early-dismissal'
         : 'skip-subject',
       isOptional: false,
@@ -310,7 +353,7 @@ export function classifyLibrusEntry(params: {
     };
   }
 
-  if (BODY_EXAM_RE.test(fullText)) {
+  if (!isPrepHomework && BODY_EXAM_RE.test(foldFull)) {
     return {
       kind: 'exam',
       examCategory: inferExamSubcategory(cat, fullText),
@@ -320,7 +363,7 @@ export function classifyLibrusEntry(params: {
     };
   }
 
-  if (BODY_TASK_RE.test(fullText)) {
+  if (BODY_TASK_RE.test(foldFull)) {
     return {
       kind: 'task',
       isOptional: optional.isOptional,
@@ -329,7 +372,7 @@ export function classifyLibrusEntry(params: {
     };
   }
 
-  if (BODY_HOMEWORK_RE.test(fullText) || supplies.length > 0) {
+  if (BODY_HOMEWORK_RE.test(foldFull) || isPrepHomework || supplies.length > 0) {
     return {
       kind: 'homework',
       isOptional: optional.isOptional,
@@ -338,7 +381,7 @@ export function classifyLibrusEntry(params: {
     };
   }
 
-  if (BODY_NOTICE_RE.test(fullText)) {
+  if (BODY_NOTICE_RE.test(foldFull)) {
     return {
       kind: 'notice',
       isOptional: optional.isOptional,
@@ -348,7 +391,7 @@ export function classifyLibrusEntry(params: {
   }
 
   // Voluntary contest/olympiad in free text
-  if (/\b(konkurs|olimpiad|turniej)\b/i.test(fullText)) {
+  if (/\b(konkurs\w*|olimpiad\w*|turniej\w*)\b/i.test(foldFull)) {
     return {
       kind: 'task',
       isOptional: true,

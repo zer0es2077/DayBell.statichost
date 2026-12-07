@@ -272,13 +272,6 @@ function extractSuppliesFromText(text: string): string[] {
   return found;
 }
 
-function isTestCategory(categoryName: string, content: string): boolean {
-  const combined = `${categoryName} ${content}`.toLowerCase();
-  return /\b(sprawdzian|kartk[oó]wk|praca\s+klasowa|test|quiz|kolokwium|odpowied[zź]|egzamin|zaliczenie|diagnoz|dyktando)\b/i.test(
-    combined,
-  );
-}
-
 function normalizeTime(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const match = /(\d{1,2}):(\d{2})/.exec(raw.trim());
