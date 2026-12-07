@@ -1621,6 +1621,7 @@ export default function App() {
             oneOffTasks: payload.oneOffTasks ?? [],
             exemptions: payload.exemptions,
             messages: payload.messages,
+            grades: payload.grades ?? [],
             summary: '',
           },
         });
@@ -3511,6 +3512,7 @@ export default function App() {
                 onSaveAttendance={handleSaveAttendance}
                 onSaveWeeklyReview={handleSaveWeeklyReview}
                 onSharePack={setSharePackPayload}
+                onOpenLibrusSyncSettings={openLibrusAutoSyncSettings}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -3783,6 +3785,7 @@ export default function App() {
             oneOffTasks: reviewedBatch.oneOffTasks ?? [],
             exemptions: reviewedBatch.exemptions ?? [],
             messages: reviewedBatch.messages,
+            grades: reviewedBatch.grades ?? [],
           };
           const hash = pendingLibrusReview.payloadHash;
           setPendingLibrusReview(null);

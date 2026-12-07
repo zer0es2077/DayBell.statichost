@@ -87,6 +87,7 @@ interface StudyHubPageProps {
   onSaveAttendance: (records: AttendanceSubjectRecord[]) => void;
   onSaveWeeklyReview: (entry: WeeklyReviewEntry) => void;
   onSharePack: (payload: SharedPackPayload) => void;
+  onOpenLibrusSyncSettings?: () => void;
   onOpenDayInToday: (dateYmd: string) => void;
 }
 
@@ -131,6 +132,7 @@ export function StudyHubPage({
   onSaveAttendance,
   onSaveWeeklyReview,
   onSharePack,
+  onOpenLibrusSyncSettings,
   onOpenDayInToday,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
@@ -267,6 +269,7 @@ export function StudyHubPage({
           onSaveGrades={onSaveGrades}
           onSaveGradeTargets={onSaveGradeTargets}
           onSaveAttendance={onSaveAttendance}
+          onOpenLibrusSyncSettings={onOpenLibrusSyncSettings}
         />
       )}
 

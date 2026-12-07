@@ -1,5 +1,7 @@
 import type {
   EncryptedLibrusFeed,
+  GradeEntry,
+  GradeKind,
   HomeworkItem,
   LibrusSyncPayload,
   LibrusSyncSettings,
@@ -12,6 +14,7 @@ import {
   classifyLibrusEntry,
   detectOptionalSignal,
 } from '../utils/librusClassifier';
+import { parsePolishGradeValue } from '../utils/studyEngines';
 
 // Local-only device passphrase key — NEVER exported into PersonalSyncPayload or Google Drive backups
 const PASSPHRASE_STORAGE_KEY = 'daybell_librus_passphrase_v1';
@@ -29,6 +32,7 @@ export const DEFAULT_LIBRUS_SYNC_SETTINGS: LibrusSyncSettings = {
     tests: true,
     homework: true,
     messages: true,
+    grades: true,
   },
 };
 
@@ -335,6 +339,87 @@ function normalizeLibrusSyncPayload(raw: LibrusSyncPayload): LibrusSyncPayload {
   };
 }
 
+function sanitizeIncomingGrades(rawList: unknown): GradeEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const validKinds = new Set<GradeKind>([
+    'constituent',
+    'semester-prop',
+    'semester',
+    'final-prop',
+    'final',
+  ]);
+  const fallbackDate = new Date().toISOString().slice(0, 10);
+  const out: GradeEntry[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < rawList.length && out.length < 500; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<GradeEntry>;
+    const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 16) : '';
+    const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : '';
+    if (!label || !subject) continue;
+
+    const date =
+      typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+        ? raw.date
+        : fallbackDate;
+    const parsedNum = parsePolishGradeValue(label);
+    const numericValue =
+      typeof raw.numericValue === 'number' && Number.isFinite(raw.numericValue) && raw.numericValue >= 0 && raw.numericValue <= 6
+        ? raw.numericValue
+        : (parsedNum ?? 0);
+    const rawWeight = typeof raw.weight === 'number' && Number.isFinite(raw.weight) ? raw.weight : 1;
+    const weight = Math.max(0, Math.min(10, rawWeight));
+    const gradeKind: GradeKind =
+      typeof raw.gradeKind === 'string' && validKinds.has(raw.gradeKind as GradeKind)
+        ? (raw.gradeKind as GradeKind)
+        : 'constituent';
+    const countsToAverage =
+      typeof raw.countsToAverage === 'boolean'
+        ? raw.countsToAverage
+        : gradeKind === 'constituent' && numericValue > 0 && weight > 0;
+    const semester: 1 | 2 | undefined =
+      raw.semester === 1 ? 1 : raw.semester === 2 ? 2 : undefined;
+    const category =
+      typeof raw.category === 'string' && raw.category.trim()
+        ? raw.category.trim().slice(0, 80)
+        : 'Ocena';
+    const note =
+      typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim().slice(0, 300) : undefined;
+    const teacher =
+      typeof raw.teacher === 'string' && raw.teacher.trim()
+        ? raw.teacher.trim().slice(0, 80)
+        : undefined;
+    const externalId =
+      typeof raw.externalId === 'string' && raw.externalId.trim()
+        ? raw.externalId.trim().slice(0, 120)
+        : typeof raw.id === 'string' && raw.id.startsWith('librus-grade-')
+          ? raw.id.slice(0, 120)
+          : `librus-grade-${date}-${subject.toLowerCase().slice(0, 24)}-${label}-${i}`;
+    if (seen.has(externalId)) continue;
+    seen.add(externalId);
+
+    out.push({
+      id: externalId,
+      externalId,
+      subject,
+      label,
+      numericValue,
+      weight,
+      category,
+      date,
+      note,
+      semester,
+      teacher,
+      source: 'librus',
+      countsToAverage,
+      gradeKind,
+    });
+  }
+  return out;
+}
+
 export function validateSyncPayload(candidate: unknown): LibrusSyncPayload {
   if (!candidate || typeof candidate !== 'object') {
     throw new Error('Sync payload is not a valid JSON object.');
@@ -362,6 +447,7 @@ export function validateSyncPayload(candidate: unknown): LibrusSyncPayload {
     homework: Array.isArray(obj.homework) ? obj.homework : [],
     oneOffTasks: Array.isArray(obj.oneOffTasks) ? obj.oneOffTasks : [],
     messages: Array.isArray(obj.messages) ? obj.messages : [],
+    grades: sanitizeIncomingGrades(obj.grades),
   };
   return normalizeLibrusSyncPayload(basePayload);
 }
@@ -414,6 +500,7 @@ export async function computePayloadHash(payload: LibrusSyncPayload): Promise<st
     homework: payload.homework,
     oneOffTasks: payload.oneOffTasks ?? [],
     messages: payload.messages,
+    grades: payload.grades ?? [],
   });
 
   if (window.crypto?.subtle) {
@@ -517,6 +604,6 @@ export function parseBookmarkletInput(raw: string): LibrusSyncPayload {
  */
 export function buildLibrusBookmarkletCode(daybellUrl: string): string {
   const safeTargetUrl = daybellUrl.split('#')[0].split('?')[0];
-  const script = `(async()=>{if(!location.hostname.endsWith('librus.pl')){alert('Open synergia.librus.pl and sign in first, then tap this bookmark.');return;}const g=async(p)=>{const r=await fetch('/gateway/api/2.0/'+p,{credentials:'include'});return r.ok?r.json():null;};const d=new Date(),dy=d.getDay(),m=new Date(d);m.setDate(d.getDate()+(dy===0?-6:1-dy));const fmt=(x)=>x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0');const ws=fmt(m);const [me,su,us,cl,ca,tt,hw,no]=await Promise.all([g('Me'),g('Subjects'),g('Users'),g('Classrooms'),g('HomeWorks/Categories'),g('Timetables?weekStart='+ws),g('HomeWorks'),g('SchoolNotices')]);if(!me){alert('Please sign in to Librus Synergia first.');return;}const sm=new Map((su?.Subjects||[]).map(x=>[String(x.Id),x.Name]));const tm=new Map((us?.Users||[]).map(x=>[String(x.Id),[x.FirstName,x.LastName].filter(Boolean).join(' ')]));const cm=new Map((cl?.Classrooms||[]).map(x=>[String(x.Id),x.Symbol||x.Name||'']));const km=new Map((ca?.Categories||[]).map(x=>[String(x.Id),x.Name]));const sl=(s)=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,36);const lessons=[],exemptions=[],tests=[],homework=[],messages=[];for(const[dt,slots]of Object.entries(tt?.Timetable||{})){const w=new Date(dt+'T12:00:00').getDay();if(w<1||w>5)continue;const arr=Array.isArray(slots)?slots.map((v,i)=>[i,v]):Object.entries(slots||{});for(const[noKey,list]of arr){if(!Array.isArray(list))continue;for(const e of list){const sub=e?.Subject?.Name||sm.get(String(e?.Subject?.Id))||'';if(!sub)continue;const ln=Number(e.LessonNo||noKey)||1;const eid='librus-lesson-'+dt+'-'+ln+'-'+sl(sub);lessons.push({id:eid,externalId:eid,date:dt,dayOfWeek:w,lessonNumber:ln,startTime:(e.HourFrom||'08:00').slice(0,5),endTime:(e.HourTo||'08:45').slice(0,5),subject:sub,teacher:tm.get(String(e?.Teacher?.Id))||'',room:cm.get(String(e?.Classroom?.Id))||'',isCancelled:!!e.IsCanceled,isSubstitution:!!e.IsSubstitutionClass,note:e.IsCanceled?'Lekcja odwołana (Librus)':e.IsSubstitutionClass?'Zastępstwo (Librus)':undefined});if(e.IsCanceled){const xid='librus-ex-'+dt+'-'+sl(sub);exemptions.push({id:xid,externalId:xid,date:dt,kind:'skip-subject',subject:sub,reason:'Odwołana lekcja: '+sub+' (Librus)'});}}}}const cut=fmt(new Date(Date.now()-3*864e5));for(const h of hw?.HomeWorks||[]){if(!h.Date||h.Date<cut)continue;const sub=sm.get(String(h?.Subject?.Id))||'Szkoła';const cat=km.get(String(h?.Category?.Id))||'Zadanie';const txt=String(h.Content||'').replace(/<[^>]+>/g,' ').replace(/\\s+/g,' ').trim();const title=txt.slice(0,120)||cat+' — '+sub;if(/sprawdzian|kartk|klasow|test|quiz|odpowied|egzamin|praca\\s+klasowa/i.test(cat)){const eid='librus-test-'+(h.Id||h.Date+'-'+sl(sub));tests.push({id:eid,externalId:eid,date:h.Date,subject:sub,category:cat,title,description:txt||title,teacher:tm.get(String(h?.CreatedBy?.Id))||'',source:'librus-import'});}else{const eid='librus-hw-'+(h.Id||h.Date+'-'+sl(sub));homework.push({id:eid,externalId:eid,subject:sub,dueDate:h.Date,title,notes:'['+cat+'] '+(txt||title),neededSupplies:[],completed:false,source:'import'});}}for(const n of(no?.SchoolNotices||[]).slice(0,25)){const eid='librus-notice-'+(n.Id||sl(n.Subject));const sd=String(n.StartDate||fmt(d)).slice(0,10);const ed=n.EndDate?String(n.EndDate).slice(0,10):undefined;messages.push({id:eid,externalId:eid,kind:'announcement',title:n.Subject||'Ogłoszenie',author:tm.get(String(n?.AddedBy?.Id))||'Szkoła',date:sd,endDate:ed&&ed>=sd?ed:undefined,body:String(n.Content||'').replace(/<br\\s*\\/?>/gi,'\\n').replace(/<[^>]+>/g,' ').trim(),unread:true,source:'import'});}const payload={schemaVersion:1,kind:'daybell-librus-sync',syncedAt:new Date().toISOString(),source:'bookmarklet',weekStart:ws,lessons,exemptions,tests,homework,messages};const json=JSON.stringify(payload);try{await navigator.clipboard.writeText(json);}catch{}const b64=btoa(unescape(encodeURIComponent(json))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');if(b64.length<12000){location.href=${JSON.stringify(safeTargetUrl)}+'#librus-sync='+b64;}else{prompt('Copied to clipboard! Paste this in DayBell -> Settings -> Librus Auto-Sync:',json);}})();`;
+  const script = `(async()=>{if(!location.hostname.endsWith('librus.pl')){alert('Open synergia.librus.pl and sign in first, then tap this bookmark.');return;}const g=async(p)=>{const r=await fetch('/gateway/api/2.0/'+p,{credentials:'include'});return r.ok?r.json():null;};const d=new Date(),dy=d.getDay(),m=new Date(d);m.setDate(d.getDate()+(dy===0?-6:1-dy));const fmt=(x)=>x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0');const ws=fmt(m);const [me,su,us,cl,ca,tt,hw,no,gr,gc,gm]=await Promise.all([g('Me'),g('Subjects'),g('Users'),g('Classrooms'),g('HomeWorks/Categories'),g('Timetables?weekStart='+ws),g('HomeWorks'),g('SchoolNotices'),g('Grades'),g('Grades/Categories'),g('Grades/Comments')]);if(!me){alert('Please sign in to Librus Synergia first.');return;}const sm=new Map((su?.Subjects||[]).map(x=>[String(x.Id),x.Name]));const tm=new Map((us?.Users||[]).map(x=>[String(x.Id),[x.FirstName,x.LastName].filter(Boolean).join(' ')]));const cm=new Map((cl?.Classrooms||[]).map(x=>[String(x.Id),x.Symbol||x.Name||'']));const km=new Map((ca?.Categories||[]).map(x=>[String(x.Id),x.Name]));const gcm=new Map((gc?.Categories||[]).map(x=>[String(x.Id),x]));const gmm=new Map((gm?.Comments||[]).map(x=>[String(x.Id),String(x.Text||'').trim()]));const sl=(s)=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,36);const lessons=[],exemptions=[],tests=[],homework=[],messages=[],grades=[];for(const[dt,slots]of Object.entries(tt?.Timetable||{})){const w=new Date(dt+'T12:00:00').getDay();if(w<1||w>5)continue;const arr=Array.isArray(slots)?slots.map((v,i)=>[i,v]):Object.entries(slots||{});for(const[noKey,list]of arr){if(!Array.isArray(list))continue;for(const e of list){const sub=e?.Subject?.Name||sm.get(String(e?.Subject?.Id))||'';if(!sub)continue;const ln=Number(e.LessonNo||noKey)||1;const eid='librus-lesson-'+dt+'-'+ln+'-'+sl(sub);lessons.push({id:eid,externalId:eid,date:dt,dayOfWeek:w,lessonNumber:ln,startTime:(e.HourFrom||'08:00').slice(0,5),endTime:(e.HourTo||'08:45').slice(0,5),subject:sub,teacher:tm.get(String(e?.Teacher?.Id))||'',room:cm.get(String(e?.Classroom?.Id))||'',isCancelled:!!e.IsCanceled,isSubstitution:!!e.IsSubstitutionClass,note:e.IsCanceled?'Lekcja odwołana (Librus)':e.IsSubstitutionClass?'Zastępstwo (Librus)':undefined});if(e.IsCanceled){const xid='librus-ex-'+dt+'-'+sl(sub);exemptions.push({id:xid,externalId:xid,date:dt,kind:'skip-subject',subject:sub,reason:'Odwołana lekcja: '+sub+' (Librus)'});}}}}const cut=fmt(new Date(Date.now()-3*864e5));for(const h of hw?.HomeWorks||[]){if(!h.Date||h.Date<cut)continue;const sub=sm.get(String(h?.Subject?.Id))||'Szkoła';const cat=km.get(String(h?.Category?.Id))||'Zadanie';const txt=String(h.Content||'').replace(/<[^>]+>/g,' ').replace(/\\s+/g,' ').trim();const title=txt.slice(0,120)||cat+' — '+sub;if(/sprawdzian|kartk|klasow|test|quiz|odpowied|egzamin|praca\\s+klasowa/i.test(cat)){const eid='librus-test-'+(h.Id||h.Date+'-'+sl(sub));tests.push({id:eid,externalId:eid,date:h.Date,subject:sub,category:cat,title,description:txt||title,teacher:tm.get(String(h?.CreatedBy?.Id))||'',source:'librus-import'});}else{const eid='librus-hw-'+(h.Id||h.Date+'-'+sl(sub));homework.push({id:eid,externalId:eid,subject:sub,dueDate:h.Date,title,notes:'['+cat+'] '+(txt||title),neededSupplies:[],completed:false,source:'import'});}}for(const n of(no?.SchoolNotices||[]).slice(0,25)){const eid='librus-notice-'+(n.Id||sl(n.Subject));const sd=String(n.StartDate||fmt(d)).slice(0,10);const ed=n.EndDate?String(n.EndDate).slice(0,10):undefined;messages.push({id:eid,externalId:eid,kind:'announcement',title:n.Subject||'Ogłoszenie',author:tm.get(String(n?.AddedBy?.Id))||'Szkoła',date:sd,endDate:ed&&ed>=sd?ed:undefined,body:String(n.Content||'').replace(/<br\\s*\\/?>/gi,'\\n').replace(/<[^>]+>/g,' ').trim(),unread:true,source:'import'});}for(const x of gr?.Grades||[]){const lb=String(x.Grade||'').trim();if(!lb)continue;const sub=sm.get(String(x?.Subject?.Id))||'Szkoła';const co=gcm.get(String(x?.Category?.Id));const gk=x.IsFinal?'final':x.IsFinalProposition?'final-prop':x.IsSemester?'semester':x.IsSemesterProposition?'semester-prop':'constituent';const rw=co?.Weight!==undefined&&Number.isFinite(Number(co.Weight))?Number(co.Weight):1;const w=gk!=='constituent'||co?.CountToTheAverage===false?0:rw;const eid='librus-grade-'+(x.Id||String(x.Date||fmt(d)).slice(0,10)+'-'+sl(sub)+'-'+sl(lb));const nt=(x.Comments||[]).map(c=>gmm.get(String(c?.Id))).filter(Boolean).join(' · ')||undefined;grades.push({id:eid,externalId:eid,subject:sub,label:lb,weight:w,category:co?.Name||'Ocena',date:String(x.Date||x.AddDate||fmt(d)).slice(0,10),semester:Number(x.Semester)===1?1:Number(x.Semester)===2?2:undefined,teacher:tm.get(String(x?.AddedBy?.Id))||undefined,note:nt,source:'librus',countsToAverage:gk==='constituent'&&co?.CountToTheAverage!==false&&w>0,gradeKind:gk});}const payload={schemaVersion:1,kind:'daybell-librus-sync',syncedAt:new Date().toISOString(),source:'bookmarklet',weekStart:ws,lessons,exemptions,tests,homework,messages,grades};const json=JSON.stringify(payload);try{await navigator.clipboard.writeText(json);}catch{}const b64=btoa(unescape(encodeURIComponent(json))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');if(b64.length<12000){location.href=${JSON.stringify(safeTargetUrl)}+'#librus-sync='+b64;}else{prompt('Copied to clipboard! Paste this in DayBell -> Settings -> Librus Auto-Sync:',json);}})();`;
   return `javascript:${script}`;
 }

@@ -305,6 +305,7 @@ export interface ImportBatchResult {
   messages: SchoolMessage[];
   oneOffTasks?: OneOffTask[];
   exemptions?: ScheduleExemption[];
+  grades?: GradeEntry[];
 }
 
 export type PackingStepKind =
@@ -412,6 +413,7 @@ export interface LibrusSyncScope {
   tests: boolean;
   homework: boolean;
   messages: boolean;
+  grades: boolean;
 }
 
 export interface LibrusSyncSettings {
@@ -439,6 +441,7 @@ export interface LibrusSyncPayload {
   homework: HomeworkItem[];
   oneOffTasks?: OneOffTask[];
   messages: SchoolMessage[];
+  grades?: GradeEntry[];
 }
 
 export interface EncryptedLibrusFeed {
@@ -462,6 +465,8 @@ export interface LibrusSyncDiffSummary {
   addedTests: number;
   addedHomework: number;
   addedMessages: number;
+  addedGrades?: number;
+  updatedGrades?: number;
   totalChanges: number;
 }
 
@@ -581,15 +586,28 @@ export interface FlashcardDeck {
   updatedAt: string;
 }
 
+export type GradeKind =
+  | 'constituent'
+  | 'semester-prop'
+  | 'semester'
+  | 'final-prop'
+  | 'final';
+
 export interface GradeEntry {
   id: string;
+  externalId?: string;
   subject: string;
-  label: string; // e.g., "5", "4+", "3-"
-  numericValue: number; // e.g., 5, 4.5, 2.75
-  weight: number; // 1..6
+  label: string; // e.g., "5", "4+", "3-", "np", "+"
+  numericValue: number; // e.g., 5, 4.5, 2.75 (0 when non-numeric)
+  weight: number; // 0..6 (0 when not counted in average)
   category: string; // e.g., "Sprawdzian", "Kartkówka", "Odpowiedź"
   date: string; // YYYY-MM-DD
   note?: string;
+  semester?: 1 | 2;
+  teacher?: string;
+  source?: 'librus' | 'manual' | 'paste';
+  countsToAverage?: boolean; // default true; false for np/bz/+/- or weight 0
+  gradeKind?: GradeKind;
 }
 
 export interface AttendanceSubjectRecord {

@@ -623,6 +623,7 @@ export function LibrusAutoSyncPanel({
               ['tests', tr(lang, 'Sprawdziany i kartkówki', 'Exams & Quizzes')],
               ['homework', tr(lang, 'Zadania domowe', 'Homework')],
               ['messages', tr(lang, 'Ogłoszenia i wiadomości', 'Notices & Messages')],
+              ['grades', tr(lang, 'Oceny i średnia', 'Grades & GPA')],
             ] as Array<[keyof LibrusSyncScope, string]>
           ).map(([key, label]) => (
             <label

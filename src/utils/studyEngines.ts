@@ -344,7 +344,7 @@ export function parseOwnAiFlashcardsJson(
 // ============================================================================
 
 export function parsePolishGradeValue(rawLabel: string): number | null {
-  const clean = rawLabel.trim().replace(',', '.');
+  const clean = rawLabel.trim().replace(',', '.').replace(/=$/, '');
   if (!clean) return null;
   const plusMinus = clean.match(/^([1-6])([+-])$/);
   if (plusMinus) {
@@ -355,6 +355,12 @@ export function parsePolishGradeValue(rawLabel: string): number | null {
   if (reversePlusMinus) {
     const base = Number(reversePlusMinus[2]);
     return reversePlusMinus[1] === '+' ? Math.min(6, base + 0.5) : Math.max(1, base - 0.25);
+  }
+  const slashGrade = clean.match(/^([1-6])\/([1-6])$/);
+  if (slashGrade) {
+    const a = Number(slashGrade[1]);
+    const b = Number(slashGrade[2]);
+    return Number(((a + b) / 2).toFixed(2));
   }
   const num = Number(clean);
   if (Number.isFinite(num) && num >= 1 && num <= 6) {
@@ -371,7 +377,9 @@ export function computeWeightedAverage(grades: GradeEntry[]): {
   let weightedSum = 0;
   let totalWeight = 0;
   for (const g of grades) {
-    if (!Number.isFinite(g.numericValue) || g.weight <= 0) continue;
+    if (g.countsToAverage === false) continue;
+    if (g.gradeKind && g.gradeKind !== 'constituent') continue;
+    if (!Number.isFinite(g.numericValue) || g.numericValue <= 0 || g.weight <= 0) continue;
     weightedSum += g.numericValue * g.weight;
     totalWeight += g.weight;
   }

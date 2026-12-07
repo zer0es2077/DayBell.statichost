@@ -5,12 +5,13 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Plus,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Target,
   Trash2,
 } from 'lucide-react';
-import type { AppLanguage, AttendanceSubjectRecord, GradeEntry } from '../types';
+import type { AppLanguage, AttendanceSubjectRecord, GradeEntry, GradeKind } from '../types';
 import { tr } from '../utils/i18n';
 import {
   computeAttendanceStats,
@@ -30,9 +31,26 @@ interface StudyGradesTabProps {
   onSaveGrades: (grades: GradeEntry[]) => void;
   onSaveGradeTargets: (targets: Record<string, number>) => void;
   onSaveAttendance: (records: AttendanceSubjectRecord[]) => void;
+  onOpenLibrusSyncSettings?: () => void;
 }
 
 type InnerMode = 'grades' | 'attendance';
+type SemesterFilter = 'all' | 1 | 2;
+
+function formatGradeKindLabel(kind: GradeKind | undefined, lang: AppLanguage): string {
+  switch (kind) {
+    case 'final':
+      return tr(lang, 'Roczna', 'Final');
+    case 'final-prop':
+      return tr(lang, 'Prop. roczna', 'Prop. Final');
+    case 'semester':
+      return tr(lang, 'Śródroczna', 'Sem. Grade');
+    case 'semester-prop':
+      return tr(lang, 'Prop. śródroczna', 'Prop. Sem.');
+    default:
+      return '';
+  }
+}
 
 const QUICK_GRADES = ['6', '5+', '5', '4+', '4', '3+', '3', '2+', '2', '1'];
 
@@ -46,8 +64,11 @@ export function StudyGradesTab({
   onSaveGrades,
   onSaveGradeTargets,
   onSaveAttendance,
+  onOpenLibrusSyncSettings,
 }: StudyGradesTabProps) {
   const [innerMode, setInnerMode] = useState<InnerMode>('grades');
+  const [semesterFilter, setSemesterFilter] = useState<SemesterFilter>('all');
+  const [selectedGradeId, setSelectedGradeId] = useState<string | null>(null);
 
   // Add grade form state
   const [subjectInput, setSubjectInput] = useState(subjects[0] || 'Matematyka');
@@ -77,17 +98,32 @@ export function StudyGradesTab({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
   }, [subjects, grades, attendance]);
 
+  const hasSemesters = useMemo(
+    () => grades.some((g) => g.semester === 1 || g.semester === 2),
+    [grades],
+  );
+
+  const librusGradeCount = useMemo(
+    () => grades.filter((g) => g.source === 'librus').length,
+    [grades],
+  );
+
+  const visibleGrades = useMemo(() => {
+    if (semesterFilter === 'all') return grades;
+    return grades.filter((g) => g.semester === semesterFilter || g.semester === undefined);
+  }, [grades, semesterFilter]);
+
   // Group grades by subject
   const gradesBySubject = useMemo(() => {
     const map = new Map<string, GradeEntry[]>();
-    for (const g of grades) {
+    for (const g of visibleGrades) {
       const key = g.subject.trim() || tr(lang, 'Szkoła', 'School');
       const list = map.get(key) ?? [];
       list.push(g);
       map.set(key, list);
     }
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], 'pl'));
-  }, [grades, lang]);
+  }, [visibleGrades, lang]);
 
   // Overall GPA (average of subject weighted averages, Polish school convention)
   const overallSummary = useMemo(() => {
@@ -105,9 +141,9 @@ export function StudyGradesTab({
     return {
       overallGpa,
       subjectCount: gradesBySubject.length,
-      totalGrades: grades.length,
+      totalGrades: visibleGrades.length,
     };
-  }, [gradesBySubject, grades.length]);
+  }, [gradesBySubject, visibleGrades.length]);
 
   // Attendance rows merging timetable subjects + saved records
   const attendanceRows = useMemo(() => {
@@ -162,16 +198,25 @@ export function StudyGradesTab({
       weight: Math.max(1, Math.min(6, Number(weight) || 1)),
       category: category.trim() || tr(lang, 'Ocena', 'Grade'),
       date: todayYmd,
+      source: 'manual',
+      countsToAverage: true,
+      gradeKind: 'constituent',
     };
     onSaveGrades([entry, ...grades]);
   };
 
   const handleDeleteGrade = (id: string) => {
+    if (selectedGradeId === id) setSelectedGradeId(null);
     onSaveGrades(grades.filter((g) => g.id !== id));
   };
 
   const handlePasteImport = () => {
-    const parsed = parsePastedGradesText(pasteText, todayYmd);
+    const parsed = parsePastedGradesText(pasteText, todayYmd).map((g) => ({
+      ...g,
+      source: 'paste' as const,
+      countsToAverage: true,
+      gradeKind: 'constituent' as const,
+    }));
     if (parsed.length === 0) {
       setPasteStatus(
         tr(
@@ -326,17 +371,29 @@ export function StudyGradesTab({
                   {tr(lang, 'Dodaj ocenę (skala 1–6 z wagą)', 'Add Grade (1–6 Weighted)')}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPasteOpen((v) => !v);
-                  setPasteStatus(null);
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline min-h-[36px] px-2"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5" />
-                {tr(lang, 'Wklej oceny z Librus / Vulcan', 'Paste from Librus / Vulcan')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenLibrusSyncSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenLibrusSyncSettings}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/70 hover:bg-blue-100 dark:hover:bg-blue-950/80 rounded-lg min-h-[34px] px-2.5 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {tr(lang, 'Pobierz z Librusa', 'Sync from Librus')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasteOpen((v) => !v);
+                    setPasteStatus(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 dark:text-sky-400 hover:underline min-h-[34px] px-2"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  {tr(lang, 'Wklej tekst ocen', 'Paste Grades')}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
@@ -482,6 +539,52 @@ export function StudyGradesTab({
             )}
           </form>
 
+          {/* Semester Filter & Librus Sync Indicator */}
+          {(hasSemesters || librusGradeCount > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {hasSemesters ? (
+                <div
+                  role="group"
+                  aria-label={tr(lang, 'Filtr semestru', 'Semester filter')}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-1"
+                >
+                  {(
+                    [
+                      ['all', tr(lang, 'Cały rok', 'All Year')],
+                      [1, tr(lang, 'Semestr I', 'Semester 1')],
+                      [2, tr(lang, 'Semestr II', 'Semester 2')],
+                    ] as Array<[SemesterFilter, string]>
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={String(val)}
+                      type="button"
+                      onClick={() => setSemesterFilter(val)}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                        semesterFilter === val
+                          ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                          : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span />
+              )}
+
+              {librusGradeCount > 0 && (
+                <span className="text-xs text-slate-500 dark:text-zinc-400">
+                  {tr(
+                    lang,
+                    `${librusGradeCount} ocen zsynchronizowanych z Librusa · kliknij ocenę, aby zobaczyć opis`,
+                    `${librusGradeCount} grades synced from Librus · tap any grade for details`,
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Subject Gradebook & Goal Simulator list */}
           {gradesBySubject.length === 0 ? (
             <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-8 text-center">
@@ -492,19 +595,36 @@ export function StudyGradesTab({
               <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
                 {tr(
                   lang,
-                  'Dodaj kilka ocen ręcznie albo wklej je z Librusa/Vulcana, aby zobaczyć średnią ważoną i policzyć jakiej oceny potrzebujesz na lepszy stopień.',
-                  'Add a few grades above or paste from Librus/Vulcan to see weighted averages and calculate what grade you need next.',
+                  'Pobierz oceny automatycznie z Librusa albo dodaj je ręcznie, aby zobaczyć średnią ważoną i policzyć, jakiej oceny potrzebujesz na lepszy stopień.',
+                  'Pull your grades automatically from Librus or add them above to see weighted averages and calculate what grade you need next.',
                 )}
               </p>
+              {onOpenLibrusSyncSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenLibrusSyncSettings}
+                  className="mt-4 min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {tr(lang, 'Połącz i pobierz oceny z Librusa', 'Connect & Pull Grades from Librus')}
+                </button>
+              )}
             </div>
           ) : (
             <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 divide-y divide-slate-200 dark:divide-zinc-800">
               {gradesBySubject.map(([subject, list]) => {
+                const constituentGrades = list.filter(
+                  (g) => !g.gradeKind || g.gradeKind === 'constituent',
+                );
+                const classificationGrades = list.filter(
+                  (g) => g.gradeKind && g.gradeKind !== 'constituent',
+                );
                 const stats = computeWeightedAverage(list);
                 const target = subjectGradeTargets[subject] ?? 4.75;
                 const nextW = simWeights[subject] ?? 3;
                 const sim = simulateNeededGrade(list, target, nextW);
                 const isExpanded = expandedSimSubject === subject;
+                const selectedInSubject = list.find((g) => g.id === selectedGradeId) ?? null;
 
                 return (
                   <div key={subject} className="p-4 space-y-3">
@@ -516,13 +636,28 @@ export function StudyGradesTab({
                         <p className="text-xs text-slate-500 dark:text-zinc-400">
                           {tr(
                             lang,
-                            `${list.length} ocen · suma wag ${stats.totalWeight}`,
-                            `${list.length} grades · total weight ${stats.totalWeight}`,
+                            `${constituentGrades.length} ocen · suma wag ${stats.totalWeight}`,
+                            `${constituentGrades.length} grades · total weight ${stats.totalWeight}`,
                           )}
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {classificationGrades.map((cg) => (
+                          <button
+                            key={cg.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedGradeId((prev) => (prev === cg.id ? null : cg.id))
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900/70 text-xs font-semibold text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1.5"
+                          >
+                            <span className="text-[11px] font-medium">
+                              {formatGradeKindLabel(cg.gradeKind, lang)}:
+                            </span>
+                            <span className="font-mono font-bold">{cg.label}</span>
+                          </button>
+                        ))}
                         <button
                           type="button"
                           onClick={() =>
@@ -533,7 +668,7 @@ export function StudyGradesTab({
                           <Target className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                           {tr(lang, 'Symulator celu', 'Goal Simulator')}
                         </button>
-                        <div className="text-right">
+                        <div className="text-right min-w-[48px]">
                           <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-zinc-50">
                             {stats.average !== null ? stats.average.toFixed(2) : '—'}
                           </div>
@@ -541,30 +676,103 @@ export function StudyGradesTab({
                       </div>
                     </div>
 
-                    {/* Grade chips with 1-tap remove */}
+                    {/* Grade chips with tap-for-details + 1-tap remove */}
                     <div className="flex flex-wrap gap-1.5">
-                      {list.map((g) => (
-                        <div
-                          key={g.id}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2 py-1 text-xs"
-                        >
-                          <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">
-                            {g.label}
-                          </span>
-                          <span className="text-slate-500 dark:text-zinc-400 font-mono text-[11px]">
-                            ×{g.weight}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteGrade(g.id)}
-                            aria-label={tr(lang, 'Usuń ocenę', 'Remove grade')}
-                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                      {constituentGrades.map((g) => {
+                        const nonAvg = g.countsToAverage === false || g.weight <= 0 || g.numericValue <= 0;
+                        const isSelected = selectedGradeId === g.id;
+                        const tooltipText = [
+                          g.category,
+                          g.weight > 0 ? `${tr(lang, 'Waga', 'Weight')}: ×${g.weight}` : tr(lang, 'Nie liczy się do średniej', 'Not in average'),
+                          g.date,
+                          g.teacher,
+                          g.note,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+
+                        return (
+                          <div
+                            key={g.id}
+                            title={tooltipText}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors ${
+                              isSelected
+                                ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/50'
+                                : nonAvg
+                                  ? 'border-dashed border-slate-300 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/50 text-slate-500 dark:text-zinc-400'
+                                  : 'border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950'
+                            }`}
                           >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedGradeId((prev) => (prev === g.id ? null : g.id))
+                              }
+                              className="inline-flex items-center gap-1.5 text-left"
+                            >
+                              <span
+                                className={`font-mono font-bold ${
+                                  nonAvg
+                                    ? 'text-slate-600 dark:text-zinc-400'
+                                    : 'text-slate-900 dark:text-zinc-100'
+                                }`}
+                              >
+                                {g.label}
+                              </span>
+                              {!nonAvg && (
+                                <span className="text-slate-500 dark:text-zinc-400 font-mono text-[11px]">
+                                  ×{g.weight}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGrade(g.id)}
+                              aria-label={tr(lang, 'Usuń ocenę', 'Remove grade')}
+                              className="ml-0.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
+
+                    {/* Tap-to-inspect Librus / grade metadata detail bar */}
+                    {selectedInSubject && (
+                      <div className="rounded-lg bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 px-3 py-2.5 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+                            <span className="font-mono text-sm">{selectedInSubject.label}</span>
+                            <span>{selectedInSubject.category}</span>
+                            {selectedInSubject.weight > 0 && selectedInSubject.countsToAverage !== false ? (
+                              <span className="font-mono text-slate-500 dark:text-zinc-400">
+                                ({tr(lang, 'waga', 'weight')} ×{selectedInSubject.weight})
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 dark:text-zinc-400 font-normal">
+                                ({tr(lang, 'nie wlicza się do średniej', 'excluded from average')})
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                            {selectedInSubject.date}
+                            {selectedInSubject.semester ? ` · Sem. ${selectedInSubject.semester}` : ''}
+                            {selectedInSubject.source === 'librus' ? ' · Librus' : ''}
+                          </span>
+                        </div>
+                        {selectedInSubject.teacher && (
+                          <div className="text-slate-600 dark:text-zinc-400">
+                            {tr(lang, 'Nauczyciel:', 'Teacher:')} {selectedInSubject.teacher}
+                          </div>
+                        )}
+                        {selectedInSubject.note && (
+                          <div className="text-slate-700 dark:text-zinc-300 leading-relaxed">
+                            {tr(lang, 'Komentarz:', 'Comment:')} {selectedInSubject.note}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Interactive Goal Simulator */}
                     {isExpanded && (

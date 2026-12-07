@@ -199,12 +199,14 @@ export const ImportReviewModal: React.FC<ImportReviewModalProps> = ({
 }) => {
   const [drafts, setDrafts] = useState<ReviewDraftItem[]>([]);
   const [includeLessons, setIncludeLessons] = useState(true);
+  const [includeGrades, setIncludeGrades] = useState(true);
   const [filterKind, setFilterKind] = useState<'all' | ClassifiedLibrusKind>('all');
 
   useEffect(() => {
     if (open && batch) {
       setDrafts(buildDraftsFromBatch(batch));
       setIncludeLessons(true);
+      setIncludeGrades(true);
       setFilterKind('all');
     }
   }, [open, batch]);
@@ -345,8 +347,10 @@ export const ImportReviewModal: React.FC<ImportReviewModalProps> = ({
     }
 
     const lessonsToSave = includeLessons ? batch.lessons : [];
+    const gradesToSave = includeGrades ? (batch.grades ?? []) : [];
     const summaryParts: string[] = [];
     if (lessonsToSave.length > 0) summaryParts.push(`${lessonsToSave.length} ${tr(lang, 'lekcji', 'lessons')}`);
+    if (gradesToSave.length > 0) summaryParts.push(`${gradesToSave.length} ${tr(lang, 'ocen', 'grades')}`);
     if (nextTests.length > 0) summaryParts.push(`${nextTests.length} ${tr(lang, 'sprawdzianów', 'exams')}`);
     if (nextHomework.length > 0) summaryParts.push(`${nextHomework.length} ${tr(lang, 'prac dom.', 'homework')}`);
     if (nextTasks.length > 0) summaryParts.push(`${nextTasks.length} ${tr(lang, 'zadań', 'tasks')}`);
@@ -360,12 +364,15 @@ export const ImportReviewModal: React.FC<ImportReviewModalProps> = ({
       oneOffTasks: nextTasks,
       exemptions: nextExemptions,
       messages: nextMessages,
+      grades: gradesToSave,
       summary: summaryParts.join(' · ') || batch.summary,
     });
   };
 
   const lessonsCount = batch.lessons?.length ?? 0;
-  const totalSavingCount = counts.activeToDo + (includeLessons ? lessonsCount : 0);
+  const gradesCount = batch.grades?.length ?? 0;
+  const totalSavingCount =
+    counts.activeToDo + (includeLessons ? lessonsCount : 0) + (includeGrades ? gradesCount : 0);
 
   return (
     <div
@@ -531,6 +538,32 @@ export const ImportReviewModal: React.FC<ImportReviewModalProps> = ({
                       lang,
                       'Zaktualizuje plan tygodnia i wykryte zastępstwa / odwołania.',
                       'Updates your weekly timetable plus any cancellations or substitutions.',
+                    )}
+                  </p>
+                </div>
+              </div>
+            </label>
+          )}
+
+          {/* 2b. Grades toggle if present */}
+          {gradesCount > 0 && (
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 dark:border-sky-800/60 bg-sky-50/60 dark:bg-sky-950/20 border-l-[3px] border-l-sky-500 px-4 py-3 cursor-pointer">
+              <div className="flex items-center gap-3 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={includeGrades}
+                  onChange={(e) => setIncludeGrades(e.target.checked)}
+                  className="w-5 h-5 rounded accent-sky-600 shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {tr(lang, `Oceny z Librusa (${gradesCount})`, `Librus Grades (${gradesCount})`)}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {tr(
+                      lang,
+                      'Zaktualizuje oceny, wagi i średnie w zakładce Nauka → Oceny (zachowuje Twoje ręczne oceny).',
+                      'Updates grades, weights, and averages in Study → Grades (preserves your manual grades).',
                     )}
                   </p>
                 </div>

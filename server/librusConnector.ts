@@ -1,6 +1,8 @@
 import * as cheerio from 'cheerio';
 import type {
   DayOfWeek,
+  GradeEntry,
+  GradeKind,
   HomeworkItem,
   LessonSlot,
   LibrusSyncPayload,
@@ -754,6 +756,337 @@ async function scrapeInboxMessages(jar: ScopedCookieJar): Promise<SchoolMessage[
   }
 }
 
+function parseLibrusGradeNumeric(rawLabel: string): number | null {
+  const clean = rawLabel.trim().replace(',', '.').replace(/=$/, '');
+  if (!clean) return null;
+  const plusMinus = /^([1-6])([+-])$/.exec(clean);
+  if (plusMinus) {
+    const base = Number(plusMinus[1]);
+    return plusMinus[2] === '+' ? Math.min(6, base + 0.5) : Math.max(1, base - 0.25);
+  }
+  const reversePlusMinus = /^([+-])([1-6])$/.exec(clean);
+  if (reversePlusMinus) {
+    const base = Number(reversePlusMinus[2]);
+    return reversePlusMinus[1] === '+' ? Math.min(6, base + 0.5) : Math.max(1, base - 0.25);
+  }
+  const slashGrade = /^([1-6])\/([1-6])$/.exec(clean);
+  if (slashGrade) {
+    const a = Number(slashGrade[1]);
+    const b = Number(slashGrade[2]);
+    return Number(((a + b) / 2).toFixed(2));
+  }
+  const num = Number(clean);
+  if (Number.isFinite(num) && num >= 1 && num <= 6) {
+    return num;
+  }
+  return null;
+}
+
+interface GatewayGradeItem {
+  Id?: number | string;
+  Subject?: { Id?: number | string };
+  Category?: { Id?: number | string };
+  AddedBy?: { Id?: number | string };
+  Grade?: string;
+  Date?: string;
+  AddDate?: string;
+  Semester?: number | string;
+  IsConstituent?: boolean;
+  IsSemester?: boolean;
+  IsSemesterProposition?: boolean;
+  IsFinal?: boolean;
+  IsFinalProposition?: boolean;
+  Comments?: Array<{ Id?: number | string }>;
+}
+
+interface GatewayGradeCategory {
+  Id?: number | string;
+  Name?: string;
+  Weight?: number | string;
+  CountToTheAverage?: boolean;
+}
+
+interface GatewayGradeComment {
+  Id?: number | string;
+  Text?: string;
+  Grade?: { Id?: number | string };
+}
+
+function parseGatewayGrades(params: {
+  rawGrades: GatewayGradeItem[] | undefined;
+  rawCategories: GatewayGradeCategory[] | undefined;
+  rawComments: GatewayGradeComment[] | undefined;
+  subjectMap: Map<string, string>;
+  teacherMap: Map<string, string>;
+  todayYmd: string;
+}): GradeEntry[] {
+  const { rawGrades, rawCategories, rawComments, subjectMap, teacherMap, todayYmd } = params;
+  if (!Array.isArray(rawGrades) || rawGrades.length === 0) return [];
+
+  const catMap = new Map<
+    string,
+    { name: string; weight: number | null; countToAvg?: boolean }
+  >();
+  for (const cat of rawCategories ?? []) {
+    if (cat.Id === undefined) continue;
+    const rawW = cat.Weight !== undefined ? Number(cat.Weight) : NaN;
+    catMap.set(String(cat.Id), {
+      name: stripHtmlToPlainText(cat.Name || ''),
+      weight: Number.isFinite(rawW) && rawW >= 0 ? Math.min(10, rawW) : null,
+      countToAvg: typeof cat.CountToTheAverage === 'boolean' ? cat.CountToTheAverage : undefined,
+    });
+  }
+
+  const commentById = new Map<string, string>();
+  const commentsByGradeId = new Map<string, string[]>();
+  for (const c of rawComments ?? []) {
+    const text = stripHtmlToPlainText(c.Text || '');
+    if (!text) continue;
+    if (c.Id !== undefined) {
+      commentById.set(String(c.Id), text);
+    }
+    if (c.Grade?.Id !== undefined) {
+      const gKey = String(c.Grade.Id);
+      const list = commentsByGradeId.get(gKey) ?? [];
+      if (!list.includes(text)) list.push(text);
+      commentsByGradeId.set(gKey, list);
+    }
+  }
+
+  const grades: GradeEntry[] = [];
+  const seenExternalIds = new Set<string>();
+
+  for (const item of rawGrades) {
+    if (!item || typeof item !== 'object') continue;
+    const label = stripHtmlToPlainText(item.Grade || '').slice(0, 16);
+    if (!label) continue;
+
+    const subjectId = item.Subject?.Id !== undefined ? String(item.Subject.Id) : '';
+    const subject = subjectMap.get(subjectId) || 'Szkoła';
+    const catId = item.Category?.Id !== undefined ? String(item.Category.Id) : '';
+    const catInfo = catMap.get(catId);
+    const teacherId = item.AddedBy?.Id !== undefined ? String(item.AddedBy.Id) : '';
+    const teacher = teacherMap.get(teacherId) || undefined;
+
+    const rawDate =
+      typeof item.Date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.Date)
+        ? item.Date.slice(0, 10)
+        : typeof item.AddDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.AddDate)
+          ? item.AddDate.slice(0, 10)
+          : todayYmd;
+
+    const semNum = Number(item.Semester);
+    const semester: 1 | 2 | undefined = semNum === 1 ? 1 : semNum === 2 ? 2 : undefined;
+
+    let gradeKind: GradeKind = 'constituent';
+    if (item.IsFinal) gradeKind = 'final';
+    else if (item.IsFinalProposition) gradeKind = 'final-prop';
+    else if (item.IsSemester) gradeKind = 'semester';
+    else if (item.IsSemesterProposition) gradeKind = 'semester-prop';
+
+    const numeric = parseLibrusGradeNumeric(label);
+    const numericValue = numeric ?? 0;
+
+    const rawWeight = catInfo?.weight;
+    let weight =
+      gradeKind !== 'constituent'
+        ? 0
+        : rawWeight !== null && rawWeight !== undefined
+          ? rawWeight
+          : numeric !== null
+            ? 1
+            : 0;
+    const countsToAverage =
+      gradeKind === 'constituent' &&
+      numeric !== null &&
+      weight > 0 &&
+      catInfo?.countToAvg !== false;
+    if (!countsToAverage && gradeKind === 'constituent' && catInfo?.countToAvg === false) {
+      weight = 0;
+    }
+
+    const defaultCategory =
+      gradeKind === 'final'
+        ? 'Ocena końcowa'
+        : gradeKind === 'final-prop'
+          ? 'Propozycja końcowa'
+          : gradeKind === 'semester'
+            ? 'Ocena śródroczna'
+            : gradeKind === 'semester-prop'
+              ? 'Propozycja śródroczna'
+              : 'Ocena';
+    const category = catInfo?.name || defaultCategory;
+
+    const commentTexts: string[] = [];
+    if (Array.isArray(item.Comments)) {
+      for (const ref of item.Comments) {
+        if (ref?.Id !== undefined) {
+          const txt = commentById.get(String(ref.Id));
+          if (txt && !commentTexts.includes(txt)) commentTexts.push(txt);
+        }
+      }
+    }
+    if (item.Id !== undefined) {
+      for (const txt of commentsByGradeId.get(String(item.Id)) ?? []) {
+        if (!commentTexts.includes(txt)) commentTexts.push(txt);
+      }
+    }
+    const note = commentTexts.length > 0 ? commentTexts.join(' · ').slice(0, 300) : undefined;
+
+    const rawId =
+      item.Id !== undefined
+        ? String(item.Id)
+        : `${rawDate}-${slug(subject)}-${slug(label)}-${slug(category)}`;
+    const externalId = `librus-grade-${rawId}`;
+    if (seenExternalIds.has(externalId)) continue;
+    seenExternalIds.add(externalId);
+
+    grades.push({
+      id: externalId,
+      externalId,
+      subject,
+      label,
+      numericValue,
+      weight,
+      category,
+      date: rawDate,
+      note,
+      semester,
+      teacher,
+      source: 'librus',
+      countsToAverage,
+      gradeKind,
+    });
+  }
+
+  return grades.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return a.subject.localeCompare(b.subject, 'pl');
+  });
+}
+
+/**
+ * Fallback HTML scraper for /przegladaj_oceny/uczen when a school disables Gateway Grades.
+ */
+async function scrapeHtmlGradesFallback(
+  jar: ScopedCookieJar,
+  todayYmd: string,
+): Promise<GradeEntry[]> {
+  try {
+    const { response } = await librusFetch(jar, 'https://synergia.librus.pl/przegladaj_oceny/uczen', {
+      method: 'GET',
+      headers: { Referer: 'https://synergia.librus.pl/uczen/index' },
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const $ = cheerio.load(html);
+
+    const grades: GradeEntry[] = [];
+    const seen = new Set<string>();
+
+    $('table.decorated.stretch > tbody > tr.line0, table.decorated.stretch > tbody > tr.line1').each(
+      (_rowIdx, trEl) => {
+        const $tr = $(trEl);
+        if ($tr.hasClass('detail-grades')) return;
+        const tds = $tr.children('td');
+        if (tds.length < 4) return;
+
+        // Subject cell is typically td[1] (td[0] is expand "+" button), fallback to first text cell
+        let subject = stripHtmlToPlainText($(tds[1]).text());
+        if (!subject || subject.length < 2 || /^\d+$/.test(subject)) {
+          subject = stripHtmlToPlainText($(tds[0]).text());
+        }
+        if (!subject || /średnia|zachowanie/i.test(subject)) return;
+
+        tds.each((colIdx, tdEl) => {
+          if (colIdx < 2) return;
+          const $td = $(tdEl);
+          $td.find('a.ocena').each((gradeIdx, aEl) => {
+            const $a = $(aEl);
+            const label = stripHtmlToPlainText($a.text()).slice(0, 16);
+            if (!label) return;
+
+            const rawTitle = ($a.attr('title') || '')
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<[^>]+>/g, '');
+            const catMatch = /Kategoria:\s*([^\n]+)/i.exec(rawTitle);
+            const dateMatch = /Data:\s*(\d{4}-\d{2}-\d{2})/i.exec(rawTitle);
+            const teacherMatch = /Nauczyciel:\s*([^\n]+)/i.exec(rawTitle);
+            const weightMatch = /Waga:\s*(\d+(?:[.,]\d+)?)/i.exec(rawTitle);
+            const countMatch = /Licz do [śs]redniej:\s*([^\n]+)/i.exec(rawTitle);
+            const commentMatch = /Komentarz:\s*([^\n]+)/i.exec(rawTitle);
+
+            const category = catMatch ? catMatch[1].trim() : 'Ocena';
+            const date = dateMatch ? dateMatch[1] : todayYmd;
+            const teacher = teacherMatch ? teacherMatch[1].trim() : undefined;
+            const note = commentMatch ? commentMatch[1].trim().slice(0, 300) : undefined;
+
+            const numeric = parseLibrusGradeNumeric(label);
+            const numericValue = numeric ?? 0;
+            const explicitNoAvg = countMatch ? /nie|false|0/i.test(countMatch[1]) : false;
+
+            // Heuristic grade kind & semester from column class/position or category text
+            let gradeKind: GradeKind = 'constituent';
+            const lowerCat = category.toLowerCase();
+            if (/roczna|ko[ńn]cowa/.test(lowerCat) && /propozycj|przewidywan/.test(lowerCat)) {
+              gradeKind = 'final-prop';
+            } else if (/roczna|ko[ńn]cowa/.test(lowerCat)) {
+              gradeKind = 'final';
+            } else if (/[śs]r[óo]droczna|semestralna/.test(lowerCat) && /propozycj|przewidywan/.test(lowerCat)) {
+              gradeKind = 'semester-prop';
+            } else if (/[śs]r[óo]droczna|semestralna/.test(lowerCat)) {
+              gradeKind = 'semester';
+            }
+
+            const semester: 1 | 2 | undefined = colIdx <= 5 ? 1 : colIdx <= 8 ? 2 : undefined;
+            const parsedWeight = weightMatch ? Number(weightMatch[1].replace(',', '.')) : NaN;
+            const weight =
+              gradeKind !== 'constituent' || explicitNoAvg || numeric === null
+                ? 0
+                : Number.isFinite(parsedWeight)
+                  ? Math.max(0, Math.min(10, parsedWeight))
+                  : 1;
+            const countsToAverage =
+              gradeKind === 'constituent' && !explicitNoAvg && numeric !== null && weight > 0;
+
+            const hrefMatch = /szczegoly\/(\d+)/i.exec($a.attr('href') || '');
+            const idPart = hrefMatch
+              ? hrefMatch[1]
+              : `${date}-${slug(subject)}-${slug(label)}-${colIdx}-${gradeIdx}`;
+            const externalId = `librus-grade-${idPart}`;
+            if (seen.has(externalId)) return;
+            seen.add(externalId);
+
+            grades.push({
+              id: externalId,
+              externalId,
+              subject,
+              label,
+              numericValue,
+              weight,
+              category,
+              date,
+              note,
+              semester,
+              teacher,
+              source: 'librus',
+              countsToAverage,
+              gradeKind,
+            });
+          });
+        });
+      },
+    );
+
+    return grades.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return a.subject.localeCompare(b.subject, 'pl');
+    });
+  } catch {
+    return [];
+  }
+}
+
 export interface LibrusFetchOptions {
   login: string;
   password: string;
@@ -825,8 +1158,17 @@ export async function fetchLibrusSyncPayload(
     }
   }
 
-  // Fetch Timetables (current week + next week), HomeWorks (tests + homework), and SchoolNotices
-  const [ttCurrent, ttNext, hwRes, noticesRes, inboxMessages] = await Promise.all([
+  // Fetch Timetables (current + next week), HomeWorks, SchoolNotices, Grades (+ Categories & Comments), and Inbox in parallel
+  const [
+    ttCurrent,
+    ttNext,
+    hwRes,
+    noticesRes,
+    gradesRes,
+    gradeCatsRes,
+    gradeCommentsRes,
+    inboxMessages,
+  ] = await Promise.all([
     fetchGatewayJson<{ Timetable?: Record<string, unknown> }>(
       jar,
       `Timetables?weekStart=${encodeURIComponent(weekStart)}`,
@@ -855,6 +1197,9 @@ export async function fetchLibrusSyncPayload(
         AddedBy?: { Id?: number | string };
       }>;
     }>(jar, 'SchoolNotices'),
+    fetchGatewayJson<{ Grades?: GatewayGradeItem[] }>(jar, 'Grades'),
+    fetchGatewayJson<{ Categories?: GatewayGradeCategory[] }>(jar, 'Grades/Categories'),
+    fetchGatewayJson<{ Comments?: GatewayGradeComment[] }>(jar, 'Grades/Comments'),
     scrapeInboxMessages(jar),
   ]);
 
@@ -1033,6 +1378,19 @@ export async function fetchLibrusSyncPayload(
     }
   }
 
+  let grades = parseGatewayGrades({
+    rawGrades: gradesRes?.Grades,
+    rawCategories: gradeCatsRes?.Categories,
+    rawComments: gradeCommentsRes?.Comments,
+    subjectMap,
+    teacherMap,
+    todayYmd,
+  });
+
+  if (grades.length === 0) {
+    grades = await scrapeHtmlGradesFallback(jar, todayYmd);
+  }
+
   const studentFirst = meRes?.Me?.Account?.FirstName || meRes?.Me?.User?.FirstName || '';
   const studentLast = meRes?.Me?.Account?.LastName || meRes?.Me?.User?.LastName || '';
   const studentName = [studentFirst, studentLast].filter(Boolean).join(' ').trim() || undefined;
@@ -1050,5 +1408,6 @@ export async function fetchLibrusSyncPayload(
     homework,
     oneOffTasks,
     messages,
+    grades,
   };
 }

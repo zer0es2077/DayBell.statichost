@@ -1,5 +1,6 @@
 import type {
   AppLanguage,
+  GradeEntry,
   HomeworkItem,
   LessonSlot,
   LibrusSyncDiffSummary,
@@ -39,6 +40,12 @@ function exemptionCompositeKey(e: Pick<ScheduleExemption, 'date' | 'kind' | 'sub
 
 function taskCompositeKey(t: Pick<OneOffTask, 'deadlineDate' | 'title'>): string {
   return `${(t.deadlineDate ?? '').trim()}|${norm(t.title).slice(0, 60)}`;
+}
+
+function gradeCompositeKey(
+  g: Pick<GradeEntry, 'date' | 'subject' | 'label' | 'category' | 'semester' | 'gradeKind'>,
+): string {
+  return `${(g.date ?? '').trim()}|${norm(g.subject)}|${norm(g.label)}|${norm(g.category)}|${g.semester ?? ''}|${g.gradeKind ?? 'constituent'}`;
 }
 
 function isLibrusManagedId(id: string | undefined, externalId: string | undefined): boolean {
@@ -102,6 +109,7 @@ export function smartMergeLibrusSync(params: {
   let nextHomework = replacingSample ? [] : [...base.homework];
   let nextOneOffTasks = replacingSample ? [] : [...base.oneOffTasks];
   let nextMessages = replacingSample ? [] : [...base.messages];
+  let nextGrades = replacingSample ? [] : [...(base.grades ?? [])];
 
   let addedLessons = 0;
   let updatedLessons = 0;
@@ -110,6 +118,8 @@ export function smartMergeLibrusSync(params: {
   let addedHomework = 0;
   let addedTasks = 0;
   let addedMessages = 0;
+  let addedGrades = 0;
+  let updatedGrades = 0;
   const newlyCancelledLessons: LessonSlot[] = [];
 
   // 1. Timetable & Cancellations / Substitutions
@@ -374,6 +384,57 @@ export function smartMergeLibrusSync(params: {
     }
   }
 
+  // 5. Grades (strictly preserves manually entered & pasted grades while syncing Librus gradebook)
+  if (scope.grades !== false && (payload.grades?.length ?? 0) > 0) {
+    const manualGrades = nextGrades.filter(
+      (g) => g.source !== 'librus' && !isLibrusManagedId(g.id, g.externalId),
+    );
+    const existingLibrusByExt = new Map<string, GradeEntry>();
+    const existingLibrusByKey = new Map<string, GradeEntry>();
+    for (const g of nextGrades) {
+      if (g.source === 'librus' || isLibrusManagedId(g.id, g.externalId)) {
+        if (g.externalId) existingLibrusByExt.set(g.externalId, g);
+        existingLibrusByKey.set(gradeCompositeKey(g), g);
+      }
+    }
+
+    const mergedLibrusGrades: GradeEntry[] = [];
+    for (const incoming of payload.grades ?? []) {
+      const prev =
+        (incoming.externalId ? existingLibrusByExt.get(incoming.externalId) : undefined) ??
+        existingLibrusByKey.get(gradeCompositeKey(incoming));
+
+      if (!prev) {
+        addedGrades += 1;
+        mergedLibrusGrades.push({ ...incoming, source: 'librus' });
+      } else {
+        const changed =
+          prev.label !== incoming.label ||
+          prev.numericValue !== incoming.numericValue ||
+          prev.weight !== incoming.weight ||
+          prev.category !== incoming.category ||
+          prev.note !== incoming.note ||
+          prev.countsToAverage !== incoming.countsToAverage ||
+          prev.gradeKind !== incoming.gradeKind;
+        if (changed) {
+          updatedGrades += 1;
+        }
+        mergedLibrusGrades.push({
+          ...prev,
+          ...incoming,
+          id: prev.id,
+          externalId: incoming.externalId || prev.externalId,
+          source: 'librus',
+        });
+      }
+    }
+
+    nextGrades = [...mergedLibrusGrades, ...manualGrades].sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return a.subject.localeCompare(b.subject, 'pl');
+    });
+  }
+
   const totalChanges =
     addedLessons +
     updatedLessons +
@@ -381,7 +442,9 @@ export function smartMergeLibrusSync(params: {
     addedTests +
     addedHomework +
     addedTasks +
-    addedMessages;
+    addedMessages +
+    addedGrades +
+    updatedGrades;
 
   const updatedWorkspace: LibrusWorkspaceData = {
     ...base,
@@ -396,6 +459,7 @@ export function smartMergeLibrusSync(params: {
     homework: nextHomework,
     oneOffTasks: nextOneOffTasks,
     messages: nextMessages,
+    grades: nextGrades,
   };
 
   return {
@@ -409,6 +473,8 @@ export function smartMergeLibrusSync(params: {
       addedTests,
       addedHomework,
       addedMessages,
+      addedGrades,
+      updatedGrades,
       totalChanges,
     },
     newlyCancelledLessons,
@@ -461,6 +527,16 @@ export function formatSyncDiffSummary(diff: LibrusSyncDiffSummary, lang: AppLang
         lang,
         `+${diff.addedMessages} ogłosze${diff.addedMessages === 1 ? 'nie' : 'nia'}`,
         `+${diff.addedMessages} notice${diff.addedMessages === 1 ? '' : 's'}`,
+      ),
+    );
+  }
+  const gradeDelta = (diff.addedGrades ?? 0) + (diff.updatedGrades ?? 0);
+  if (gradeDelta > 0) {
+    parts.push(
+      tr(
+        lang,
+        `+${gradeDelta} ${gradeDelta === 1 ? 'ocena' : gradeDelta < 5 ? 'oceny' : 'ocen'}`,
+        `+${gradeDelta} grade${gradeDelta === 1 ? '' : 's'}`,
       ),
     );
   }
