@@ -22,6 +22,8 @@ import type {
   MajorExamProfile,
   MistakeLogEntry,
   OneOffTask,
+  PersonalTimeBlock,
+  PolishVoivodeship,
   SchoolTest,
   SharedPackPayload,
   SubjectNote,
@@ -89,6 +91,11 @@ interface StudyHubPageProps {
   onSharePack: (payload: SharedPackPayload) => void;
   onOpenLibrusSyncSettings?: () => void;
   onOpenDayInToday: (dateYmd: string) => void;
+  voivodeship?: PolishVoivodeship;
+  onChangeVoivodeship?: (v: PolishVoivodeship) => void;
+  personalBlocks?: PersonalTimeBlock[];
+  onApplyRevisionTasks?: (tasks: OneOffTask[]) => void;
+  onClearRevisionTasks?: () => void;
 }
 
 export function StudyHubPage({
@@ -134,6 +141,11 @@ export function StudyHubPage({
   onSharePack,
   onOpenLibrusSyncSettings,
   onOpenDayInToday,
+  voivodeship,
+  onChangeVoivodeship,
+  personalBlocks,
+  onApplyRevisionTasks,
+  onClearRevisionTasks,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -270,6 +282,8 @@ export function StudyHubPage({
           onSaveGradeTargets={onSaveGradeTargets}
           onSaveAttendance={onSaveAttendance}
           onOpenLibrusSyncSettings={onOpenLibrusSyncSettings}
+          voivodeship={voivodeship}
+          onChangeVoivodeship={onChangeVoivodeship}
         />
       )}
 
@@ -278,6 +292,8 @@ export function StudyHubPage({
           lang={lang}
           todayYmd={todayYmd}
           weekStartYmd={weekStartYmd}
+          timetable={timetable}
+          personalBlocks={personalBlocks}
           tests={tests}
           homework={homework}
           oneOffTasks={oneOffTasks}
@@ -286,6 +302,8 @@ export function StudyHubPage({
           habits={habits}
           onSaveHabits={onSaveHabits}
           onSaveWeeklyReview={onSaveWeeklyReview}
+          onApplyRevisionTasks={onApplyRevisionTasks}
+          onClearRevisionTasks={onClearRevisionTasks}
           onOpenDayInToday={onOpenDayInToday}
         />
       )}

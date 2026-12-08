@@ -67,9 +67,10 @@ import { CalendarProjectsView } from './CalendarProjectsView';
 import { MessagesView } from './MessagesView';
 import { PersonalBlocksManager } from './PersonalBlocksManager';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
+import { TeacherDirectoryView } from './TeacherDirectoryView';
 import { buildSchoolIcsCalendar, downloadIcsFile } from '../utils/studyEngines';
 
-export type ScheduleSubView = 'week' | 'month' | 'projects' | 'upcoming' | 'notices';
+export type ScheduleSubView = 'week' | 'month' | 'projects' | 'upcoming' | 'notices' | 'directory';
 
 interface CalendarPageProps {
   todayYmd: string;
@@ -123,6 +124,8 @@ interface CalendarPageProps {
   projects?: SchoolProject[];
   onSaveProjects?: (projects: SchoolProject[]) => void;
   onLaunchFocus?: (ctx: FocusLaunchContext) => void;
+  teacherNotes?: Record<string, string>;
+  onSaveTeacherNotes?: (notes: Record<string, string>) => void;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -202,6 +205,8 @@ export function CalendarPage({
   projects = [],
   onSaveProjects,
   onLaunchFocus,
+  teacherNotes = {},
+  onSaveTeacherNotes,
 }: CalendarPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const [subView, setSubViewState] = useState<ScheduleSubView>(initialSubView ?? 'week');
@@ -545,6 +550,7 @@ export function CalendarPage({
                   ['projects', tr(lang, 'Projekty', 'Projects')],
                   ['upcoming', tr(lang, 'Nadchodzące', 'Upcoming')],
                   ['notices', tr(lang, 'Ogłoszenia', 'Notices')],
+                  ['directory', tr(lang, 'Nauczyciele', 'Directory')],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -1914,6 +1920,19 @@ export function CalendarPage({
             todayYmd={todayYmd}
             ownerAiUnlocked={ownerAiUnlocked}
             lang={lang}
+          />
+        )}
+
+        {/* SUBVIEW 5: TEACHER & CLASSROOM DIRECTORY */}
+        {subView === 'directory' && (
+          <TeacherDirectoryView
+            lang={lang}
+            todayYmd={todayYmd}
+            timetable={timetable}
+            tests={tests}
+            messages={messages}
+            teacherNotes={teacherNotes}
+            onSaveTeacherNotes={(next) => onSaveTeacherNotes?.(next)}
           />
         )}
       </div>

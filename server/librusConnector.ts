@@ -1,11 +1,13 @@
 import * as cheerio from 'cheerio';
 import type {
+  AttendanceSubjectRecord,
   DayOfWeek,
   GradeEntry,
   GradeKind,
   HomeworkItem,
   LessonSlot,
   LibrusSyncPayload,
+  LuckyNumberInfo,
   OneOffTask,
   ScheduleExemption,
   SchoolMessage,
@@ -1151,7 +1153,8 @@ export async function fetchLibrusSyncPayload(
     }
   }
 
-  // Fetch Timetables (current + next week), HomeWorks, SchoolNotices, Grades (+ Categories & Comments), and Inbox in parallel
+  // Fetch Timetables (current + next week), HomeWorks, SchoolNotices, Grades (+ Categories & Comments),
+  // Lucky Number, Attendances (+ Types & Lessons), and Inbox in parallel
   const [
     ttCurrent,
     ttNext,
@@ -1160,6 +1163,10 @@ export async function fetchLibrusSyncPayload(
     gradesRes,
     gradeCatsRes,
     gradeCommentsRes,
+    luckyRes,
+    attendancesRes,
+    attendanceTypesRes,
+    lessonsMetaRes,
     inboxMessages,
   ] = await Promise.all([
     fetchGatewayJson<{ Timetable?: Record<string, unknown> }>(
@@ -1193,6 +1200,30 @@ export async function fetchLibrusSyncPayload(
     fetchGatewayJson<{ Grades?: GatewayGradeItem[] }>(jar, 'Grades'),
     fetchGatewayJson<{ Categories?: GatewayGradeCategory[] }>(jar, 'Grades/Categories'),
     fetchGatewayJson<{ Comments?: GatewayGradeComment[] }>(jar, 'Grades/Comments'),
+    fetchGatewayJson<{
+      LuckyNumber?: { LuckyNumber?: number | string; LuckyNumberDay?: string };
+    }>(jar, 'LuckyNumbers'),
+    fetchGatewayJson<{
+      Attendances?: Array<{
+        Id?: number | string;
+        Lesson?: { Id?: number | string };
+        Type?: { Id?: number | string };
+      }>;
+    }>(jar, 'Attendances'),
+    fetchGatewayJson<{
+      Types?: Array<{
+        Id?: number | string;
+        Name?: string;
+        Short?: string;
+        IsPresenceKind?: boolean;
+      }>;
+    }>(jar, 'Attendances/Types'),
+    fetchGatewayJson<{
+      Lessons?: Array<{
+        Id?: number | string;
+        Subject?: { Id?: number | string };
+      }>;
+    }>(jar, 'Lessons'),
     scrapeInboxMessages(jar),
   ]);
 
@@ -1384,6 +1415,96 @@ export async function fetchLibrusSyncPayload(
     grades = await scrapeHtmlGradesFallback(jar, todayYmd);
   }
 
+  // Parse Lucky Number (Szczęśliwy Numerek) from Gateway API with /uczen/index HTML fallback
+  let luckyNumber: LuckyNumberInfo | null = null;
+  const rawLuckyNum = Number(luckyRes?.LuckyNumber?.LuckyNumber);
+  if (Number.isInteger(rawLuckyNum) && rawLuckyNum > 0 && rawLuckyNum <= 99) {
+    const rawLuckyDate = luckyRes?.LuckyNumber?.LuckyNumberDay;
+    luckyNumber = {
+      number: rawLuckyNum,
+      date:
+        typeof rawLuckyDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawLuckyDate)
+          ? rawLuckyDate.slice(0, 10)
+          : todayYmd,
+    };
+  } else {
+    try {
+      const homeRes = await librusFetch(jar, 'https://synergia.librus.pl/uczen/index');
+      if (homeRes.response.ok) {
+        const html = await homeRes.response.text();
+        const $ = cheerio.load(html);
+        const luckyText = $('.luckyNumber b, .luckyNumber, #lucky-number').first().text().trim();
+        const match = luckyText.match(/\b(\d{1,2})\b/);
+        if (match) {
+          const parsedNum = Number(match[1]);
+          if (parsedNum > 0 && parsedNum <= 99) {
+            luckyNumber = { number: parsedNum, date: todayYmd };
+          }
+        }
+      }
+    } catch {
+      // Optional enrichment — ignore HTML fallback failures
+    }
+  }
+
+  // Aggregate Attendance (Frekwencja) per subject from Gateway API
+  const lessonToSubject = new Map<string, string>();
+  for (const les of lessonsMetaRes?.Lessons ?? []) {
+    if (les.Id !== undefined && les.Subject?.Id !== undefined) {
+      const subName = subjectMap.get(String(les.Subject.Id));
+      if (subName) lessonToSubject.set(String(les.Id), subName);
+    }
+  }
+
+  const attTypeBucket = new Map<string, 'attended' | 'absent' | 'late' | 'ignore'>();
+  for (const t of attendanceTypesRes?.Types ?? []) {
+    if (t.Id === undefined) continue;
+    const short = (t.Short || '').trim().toLowerCase();
+    const name = (t.Name || '').trim().toLowerCase();
+    if (short === 'sp' || name.includes('spóźn') || name.includes('spozn')) {
+      attTypeBucket.set(String(t.Id), 'late');
+    } else if (
+      short === 'nb' ||
+      short === 'u' ||
+      short === 'us' ||
+      name.includes('nieobecn')
+    ) {
+      attTypeBucket.set(String(t.Id), 'absent');
+    } else if (
+      short === 'ob' ||
+      short === 'zw' ||
+      t.IsPresenceKind === true ||
+      name.includes('obecn') ||
+      name.includes('zwoln')
+    ) {
+      attTypeBucket.set(String(t.Id), 'attended');
+    } else {
+      attTypeBucket.set(String(t.Id), 'ignore');
+    }
+  }
+
+  const attendanceBySubject = new Map<string, AttendanceSubjectRecord>();
+  for (const entry of attendancesRes?.Attendances ?? []) {
+    const typeId = entry.Type?.Id !== undefined ? String(entry.Type.Id) : '';
+    const bucket = attTypeBucket.get(typeId);
+    if (!bucket || bucket === 'ignore') continue;
+    const lessonId = entry.Lesson?.Id !== undefined ? String(entry.Lesson.Id) : '';
+    const subject = lessonToSubject.get(lessonId) || 'Ogólna (Szkoła)';
+    const rec = attendanceBySubject.get(subject) ?? {
+      subject,
+      attended: 0,
+      absent: 0,
+      late: 0,
+    };
+    if (bucket === 'attended') rec.attended += 1;
+    else if (bucket === 'absent') rec.absent += 1;
+    else if (bucket === 'late') rec.late += 1;
+    attendanceBySubject.set(subject, rec);
+  }
+  const attendance = Array.from(attendanceBySubject.values()).sort((a, b) =>
+    a.subject.localeCompare(b.subject, 'pl'),
+  );
+
   const studentFirst = meRes?.Me?.Account?.FirstName || meRes?.Me?.User?.FirstName || '';
   const studentLast = meRes?.Me?.Account?.LastName || meRes?.Me?.User?.LastName || '';
   const studentName = [studentFirst, studentLast].filter(Boolean).join(' ').trim() || undefined;
@@ -1402,5 +1523,7 @@ export async function fetchLibrusSyncPayload(
     oneOffTasks,
     messages,
     grades,
+    attendance,
+    luckyNumber,
   };
 }

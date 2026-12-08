@@ -11,7 +11,13 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
-import type { AppLanguage, AttendanceSubjectRecord, GradeEntry, GradeKind } from '../types';
+import type {
+  AppLanguage,
+  AttendanceSubjectRecord,
+  GradeEntry,
+  GradeKind,
+  PolishVoivodeship,
+} from '../types';
 import { tr } from '../utils/i18n';
 import {
   computeAttendanceStats,
@@ -20,6 +26,8 @@ import {
   parsePolishGradeValue,
   simulateNeededGrade,
 } from '../utils/studyEngines';
+import { GradeWhatIfSandbox } from './GradeWhatIfSandbox';
+import { PolishHolidaysCard } from './PolishHolidaysCard';
 
 interface StudyGradesTabProps {
   lang: AppLanguage;
@@ -32,6 +40,8 @@ interface StudyGradesTabProps {
   onSaveGradeTargets: (targets: Record<string, number>) => void;
   onSaveAttendance: (records: AttendanceSubjectRecord[]) => void;
   onOpenLibrusSyncSettings?: () => void;
+  voivodeship?: PolishVoivodeship;
+  onChangeVoivodeship?: (v: PolishVoivodeship) => void;
 }
 
 type InnerMode = 'grades' | 'attendance';
@@ -65,6 +75,8 @@ export function StudyGradesTab({
   onSaveGradeTargets,
   onSaveAttendance,
   onOpenLibrusSyncSettings,
+  voivodeship = 'mazowieckie',
+  onChangeVoivodeship,
 }: StudyGradesTabProps) {
   const [innerMode, setInnerMode] = useState<InnerMode>('grades');
   const [semesterFilter, setSemesterFilter] = useState<SemesterFilter>('all');
@@ -359,6 +371,15 @@ export function StudyGradesTab({
 
       {innerMode === 'grades' ? (
         <div className="space-y-4">
+          {/* Red-Stripe (Pasek 4.75) Goal & Multi-Grade What-If Sandbox */}
+          <GradeWhatIfSandbox
+            lang={lang}
+            todayYmd={todayYmd}
+            subjects={allSubjects}
+            realGrades={visibleGrades}
+            onPromoteToRealGrade={(entry) => onSaveGrades([...grades, entry])}
+          />
+
           {/* Quick add grade + paste toggle */}
           <form
             onSubmit={handleAddGrade}
@@ -1072,6 +1093,14 @@ export function StudyGradesTab({
               })
             )}
           </div>
+
+          {/* Polish School Holidays & Voivodeship Ferie Countdown */}
+          <PolishHolidaysCard
+            lang={lang}
+            todayYmd={todayYmd}
+            voivodeship={voivodeship}
+            onChangeVoivodeship={(v) => onChangeVoivodeship?.(v)}
+          />
         </div>
       )}
     </div>

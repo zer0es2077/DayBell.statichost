@@ -17,7 +17,9 @@ import type {
   FocusSessionLog,
   HabitCategory,
   HomeworkItem,
+  LessonSlot,
   OneOffTask,
+  PersonalTimeBlock,
   SchoolTest,
   WeeklyReviewEntry,
 } from '../types';
@@ -30,11 +32,14 @@ import {
   computeFocusStreaks,
   type WorkloadRadarDay,
 } from '../utils/studyEngines';
+import { ExamRevisionSchedulerCard } from './ExamRevisionSchedulerCard';
 
 interface StudyRadarTabProps {
   lang: AppLanguage;
   todayYmd: string;
   weekStartYmd: string;
+  timetable: LessonSlot[];
+  personalBlocks?: PersonalTimeBlock[];
   tests: SchoolTest[];
   homework: HomeworkItem[];
   oneOffTasks: OneOffTask[];
@@ -43,6 +48,8 @@ interface StudyRadarTabProps {
   habits: DailyHabit[];
   onSaveHabits: (habits: DailyHabit[]) => void;
   onSaveWeeklyReview: (entry: WeeklyReviewEntry) => void;
+  onApplyRevisionTasks?: (tasks: OneOffTask[]) => void;
+  onClearRevisionTasks?: () => void;
   onOpenDayInToday: (dateYmd: string) => void;
 }
 
@@ -62,6 +69,8 @@ export function StudyRadarTab({
   lang,
   todayYmd,
   weekStartYmd,
+  timetable,
+  personalBlocks = [],
   tests,
   homework,
   oneOffTasks,
@@ -70,6 +79,8 @@ export function StudyRadarTab({
   habits,
   onSaveHabits,
   onSaveWeeklyReview,
+  onApplyRevisionTasks,
+  onClearRevisionTasks,
   onOpenDayInToday,
 }: StudyRadarTabProps) {
   const [showHabitForm, setShowHabitForm] = useState(false);
@@ -190,8 +201,27 @@ export function StudyRadarTab({
     }
   };
 
+  const existingRevisionCount = useMemo(
+    () => oneOffTasks.filter((t) => t.sourceTag === 'revision-plan' && !t.completed).length,
+    [oneOffTasks],
+  );
+
   return (
     <div className="space-y-5">
+      {/* Smart Auto Exam Study Scheduler */}
+      {onApplyRevisionTasks && onClearRevisionTasks && (
+        <ExamRevisionSchedulerCard
+          lang={lang}
+          todayYmd={todayYmd}
+          tests={tests}
+          timetable={timetable}
+          personalBlocks={personalBlocks}
+          existingRevisionCount={existingRevisionCount}
+          onApplyRevisionTasks={onApplyRevisionTasks}
+          onClearRevisionTasks={onClearRevisionTasks}
+        />
+      )}
+
       {/* Streak & Focus KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-3.5">

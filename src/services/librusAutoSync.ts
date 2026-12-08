@@ -1,10 +1,12 @@
 import type {
+  AttendanceSubjectRecord,
   EncryptedLibrusFeed,
   GradeEntry,
   GradeKind,
   HomeworkItem,
   LibrusSyncPayload,
   LibrusSyncSettings,
+  LuckyNumberInfo,
   OneOffTask,
   ScheduleExemption,
   SchoolMessage,
@@ -33,6 +35,8 @@ export const DEFAULT_LIBRUS_SYNC_SETTINGS: LibrusSyncSettings = {
     homework: true,
     messages: true,
     grades: true,
+    attendance: true,
+    luckyNumber: true,
   },
 };
 
@@ -442,6 +446,38 @@ function sanitizeIncomingGrades(rawList: unknown): GradeEntry[] {
   return out;
 }
 
+function sanitizeIncomingAttendance(rawList: unknown): AttendanceSubjectRecord[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: AttendanceSubjectRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<AttendanceSubjectRecord>;
+    const subject = typeof rec.subject === 'string' ? rec.subject.trim().slice(0, 80) : '';
+    if (!subject || seen.has(subject.toLowerCase())) continue;
+    seen.add(subject.toLowerCase());
+    out.push({
+      subject,
+      attended: Math.max(0, Math.min(2000, Number(rec.attended) || 0)),
+      absent: Math.max(0, Math.min(2000, Number(rec.absent) || 0)),
+      late: Math.max(0, Math.min(2000, Number(rec.late) || 0)),
+    });
+  }
+  return out;
+}
+
+function sanitizeIncomingLuckyNumber(raw: unknown): LuckyNumberInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<LuckyNumberInfo>;
+  const num = Number(obj.number);
+  if (!Number.isInteger(num) || num <= 0 || num > 99) return null;
+  const date =
+    typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date)
+      ? obj.date
+      : new Date().toISOString().slice(0, 10);
+  return { number: num, date };
+}
+
 export function validateSyncPayload(candidate: unknown): LibrusSyncPayload {
   if (!candidate || typeof candidate !== 'object') {
     throw new Error('Sync payload is not a valid JSON object.');
@@ -470,6 +506,8 @@ export function validateSyncPayload(candidate: unknown): LibrusSyncPayload {
     oneOffTasks: Array.isArray(obj.oneOffTasks) ? obj.oneOffTasks : [],
     messages: Array.isArray(obj.messages) ? obj.messages : [],
     grades: sanitizeIncomingGrades(obj.grades),
+    attendance: sanitizeIncomingAttendance(obj.attendance),
+    luckyNumber: sanitizeIncomingLuckyNumber(obj.luckyNumber),
   };
   return normalizeLibrusSyncPayload(basePayload);
 }
@@ -523,6 +561,8 @@ export async function computePayloadHash(payload: LibrusSyncPayload): Promise<st
     oneOffTasks: payload.oneOffTasks ?? [],
     messages: payload.messages,
     grades: payload.grades ?? [],
+    attendance: payload.attendance ?? [],
+    luckyNumber: payload.luckyNumber ?? null,
   });
 
   if (window.crypto?.subtle) {

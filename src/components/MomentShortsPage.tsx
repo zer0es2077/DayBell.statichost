@@ -41,6 +41,7 @@ import type {
   HomeworkItem,
   LessonSlot,
   LibrusSyncDiffSummary,
+  LuckyNumberInfo,
   MessageConvertDraft,
   OneOffTask,
   OptionalDecision,
@@ -79,6 +80,7 @@ import {
   type MomentShortCard,
 } from '../utils/shortsBuilder';
 import { LiveBellBar } from './LiveBellBar';
+import { MorningBriefingCard } from './MorningBriefingCard';
 
 type TimelineGroupItem =
   | { type: 'card'; card: MomentShortCard }
@@ -236,6 +238,7 @@ interface MomentShortsPageProps {
   projects?: SchoolProject[];
   onToggleProjectMilestone?: (projectId: string, milestoneId: string) => void;
   onLaunchFocus?: (ctx: FocusLaunchContext) => void;
+  luckyNumber?: LuckyNumberInfo | null;
 }
 
 export function MomentShortsPage({
@@ -292,6 +295,7 @@ export function MomentShortsPage({
   projects = [],
   onToggleProjectMilestone,
   onLaunchFocus,
+  luckyNumber,
 }: MomentShortsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const viewMode: FeedViewMode = settings.feedViewMode === 'focus' ? 'focus' : 'plan';
@@ -1020,6 +1024,20 @@ export function MomentShortsPage({
                 </div>
               )}
 
+              {/* Morning Briefing & Bell-Shift Radar */}
+              <MorningBriefingCard
+                lang={lang}
+                selectedDate={selectedDate}
+                todayYmd={todayYmd}
+                timetable={timetable}
+                exemptions={exemptions}
+                luckyNumber={luckyNumber}
+                diaryNumber={settings.diaryNumber}
+                unpackedBagCount={Math.max(0, nextBagTotal - nextBagPacked)}
+                bagTotalCount={nextBagTotal}
+                onGoToBag={onGoToBag}
+              />
+
               {/* Collapsible School Notices Banner for Selected Day (only when active announcements match) */}
               {todayActiveNotices.length > 0 && (
                 <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden">
@@ -1168,6 +1186,108 @@ export function MomentShortsPage({
                   )}
                 </section>
               )}
+
+              {/* Mobile Summary Cards (parity with Desktop Right Summary Rail) */}
+              <section className="lg:hidden space-y-2.5" aria-label={tr(lang, 'Podsumowanie dnia', 'Daily summary')}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* Up Next Card */}
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+                      <span className="font-semibold text-slate-900 dark:text-zinc-100">
+                        {tr(lang, 'Następne zadanie', 'Up Next')}
+                      </span>
+                      {planTotals.checkable > 0 && (
+                        <span className="font-mono tabular-nums">
+                          {planTotals.done}/{planTotals.checkable}
+                        </span>
+                      )}
+                    </div>
+                    {nextActionable ? (
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums truncate">
+                            {nextActionable.timeRangeLabel || nextActionable.timeLabel} · {nextActionable.kicker}
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-zinc-50 leading-snug truncate">
+                            {nextActionable.title}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleCardEntity(nextActionable)}
+                          className="min-h-[36px] px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                        >
+                          {tr(lang, 'Odhacz', 'Done')}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500 dark:text-zinc-400">
+                        {tr(lang, 'Wszystkie zadania na ten dzień zostały odhaczone.', 'All tasks for this day are checked off.')}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Next Day Bag Card */}
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-zinc-100">
+                        <Backpack className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>{tr(lang, 'Plecak na jutro', 'Next Day Bag')}</span>
+                      </div>
+                      <span className="font-mono text-xs font-semibold tabular-nums text-slate-600 dark:text-zinc-300">
+                        {nextBagPacked}/{nextBagTotal}
+                      </span>
+                    </div>
+                    {nextBagTotal > 0 && (
+                      <div className="h-1.5 w-full bg-slate-100 dark:bg-zinc-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-600 dark:bg-blue-500 transition-all"
+                          style={{ width: `${Math.round((nextBagPacked / nextBagTotal) * 100)}%` }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onGoToBag}
+                      className="w-full min-h-[36px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200/80 dark:hover:bg-zinc-700 rounded-xl flex items-center justify-between transition-colors"
+                    >
+                      <span>{tr(lang, 'Otwórz listę pakowania', 'Open Packing Checklist')}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Upcoming Exams Quick Access */}
+                {upcomingExams.length > 0 && (
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl px-3.5 py-3 space-y-1.5">
+                    <div className="text-xs font-bold text-slate-900 dark:text-zinc-100">
+                      {tr(lang, 'Nadchodzące sprawdziany', 'Upcoming Exams')}
+                    </div>
+                    <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                      {upcomingExams.slice(0, 3).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => onOpenExamNotes(t)}
+                          className="w-full py-2 text-left hover:opacity-85 transition-opacity space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-rose-600 dark:text-rose-400 truncate">
+                              {t.subject}
+                            </span>
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400 shrink-0">
+                              {formatCountdownLabel(t.daysUntil, lang)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700 dark:text-zinc-300 truncate">
+                            {t.title}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
 
               {/* Clarity Controls: By Type / By Time toggle + 1-line Type Filter Strip */}
               <div

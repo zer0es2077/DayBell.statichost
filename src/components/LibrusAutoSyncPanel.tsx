@@ -624,6 +624,8 @@ export function LibrusAutoSyncPanel({
               ['homework', tr(lang, 'Zadania domowe', 'Homework')],
               ['messages', tr(lang, 'Ogłoszenia i wiadomości', 'Notices & Messages')],
               ['grades', tr(lang, 'Oceny i średnia', 'Grades & GPA')],
+              ['attendance', tr(lang, 'Frekwencja', 'Attendance')],
+              ['luckyNumber', tr(lang, 'Szczęśliwy numerek', 'Lucky Number')],
             ] as Array<[keyof LibrusSyncScope, string]>
           ).map(([key, label]) => (
             <label
@@ -632,7 +634,7 @@ export function LibrusAutoSyncPanel({
             >
               <input
                 type="checkbox"
-                checked={syncSettings.scope[key]}
+                checked={syncSettings.scope[key] !== false}
                 onChange={() => toggleScope(key)}
                 className="h-4 w-4 accent-blue-600 shrink-0"
               />

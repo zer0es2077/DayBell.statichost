@@ -40,6 +40,7 @@ export interface SchoolTest {
   externalId?: string;
   isOptional?: boolean;
   optionalDecision?: OptionalDecision;
+  photoIds?: string[];
 }
 
 export type MessageSourceChannel =
@@ -130,6 +131,7 @@ export interface OneOffTask {
   externalId?: string;
   isOptional?: boolean;
   optionalDecision?: OptionalDecision;
+  sourceTag?: 'revision-plan' | 'manual' | 'librus';
 }
 
 export type ExemptionKind =
@@ -251,6 +253,8 @@ export interface LibrusWorkspaceData {
   habits?: DailyHabit[];
   customFormulas?: CustomFormula[];
   bookmarkedFormulaIds?: string[];
+  luckyNumber?: LuckyNumberInfo | null;
+  teacherNotes?: Record<string, string>;
 }
 
 export interface SubjectKit {
@@ -382,6 +386,9 @@ export interface UserSettings {
   librusSync?: LibrusSyncSettings; // Automated Librus Synergia sync preferences (never stores passwords/passphrases)
   discordSync?: DiscordSyncSettings; // Read-only Discord class channel sync config (never stores bot tokens)
   googleSchoolSync?: GoogleSchoolSyncSettings; // Google Classroom & Gmail school sync preferences
+  diaryNumber?: number; // Student's class register number (numer w dzienniku) for Lucky Number alerts
+  voivodeship?: PolishVoivodeship; // Polish województwo for accurate Ferie zimowe countdown
+  stealthArcade?: StealthArcadeSettings; // Hidden classroom arcade preferences & boss-key settings
 }
 
 export interface DiscordChannelConfig {
@@ -414,6 +421,8 @@ export interface LibrusSyncScope {
   homework: boolean;
   messages: boolean;
   grades: boolean;
+  attendance?: boolean;
+  luckyNumber?: boolean;
 }
 
 export interface LibrusSyncSettings {
@@ -425,6 +434,11 @@ export interface LibrusSyncSettings {
   lastPayloadHash?: string | null;
   lastSource?: string | null;
   scope: LibrusSyncScope;
+}
+
+export interface LuckyNumberInfo {
+  number: number;
+  date: string; // YYYY-MM-DD
 }
 
 export interface LibrusSyncPayload {
@@ -442,6 +456,8 @@ export interface LibrusSyncPayload {
   oneOffTasks?: OneOffTask[];
   messages: SchoolMessage[];
   grades?: GradeEntry[];
+  attendance?: AttendanceSubjectRecord[];
+  luckyNumber?: LuckyNumberInfo | null;
 }
 
 export interface EncryptedLibrusFeed {
@@ -467,6 +483,8 @@ export interface LibrusSyncDiffSummary {
   addedMessages: number;
   addedGrades?: number;
   updatedGrades?: number;
+  updatedAttendance?: number;
+  luckyNumber?: number | null;
   totalChanges: number;
 }
 
@@ -667,6 +685,7 @@ export interface SubjectNote {
   content: string;
   pinned?: boolean;
   linkedTestId?: string;
+  photoIds?: string[];
   updatedAt: string;
 }
 
@@ -762,6 +781,46 @@ export interface CustomFormula {
   explanation: string;
   bookmarked?: boolean;
 }
+
+export type PolishVoivodeship =
+  | 'dolnoslaskie'
+  | 'kujawsko-pomorskie'
+  | 'lubelskie'
+  | 'lubuskie'
+  | 'lodzkie'
+  | 'malopolskie'
+  | 'mazowieckie'
+  | 'opolskie'
+  | 'podkarpackie'
+  | 'podlaskie'
+  | 'pomorskie'
+  | 'slaskie'
+  | 'swietokrzyskie'
+  | 'warminsko-mazurskie'
+  | 'wielkopolskie'
+  | 'zachodniopomorskie';
+
+export interface StealthArcadeSettings {
+  disguiseMode: boolean; // Monochrome notebook skin
+  soundEnabled: boolean; // Muted by default for class safety
+  hideTargetPage: 0 | 2; // 0 = Today, 2 = Study Hub decoy view
+  bossKeyCode: 'Escape' | 'Shift+H' | 'Backquote';
+}
+
+export type RevisionIntensity = 'light' | 'balanced' | 'intensive';
+
+export interface ScheduledRevisionBlock {
+  id: string;
+  testId: string;
+  subject: string;
+  examTitle: string;
+  examDate: string;
+  targetDate: string; // YYYY-MM-DD
+  startTime: string; // HH:MM
+  minutes: number;
+  focusLabel: string;
+}
+
 
 
 

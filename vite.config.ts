@@ -18,7 +18,7 @@ export default defineConfig(() => {
           id: './',
           name: 'DayBell — Smart School Day Companion',
           short_name: 'DayBell',
-          description: 'Offline-first student planner with timetable, packing lists, study timer, flashcards, weighted grades, and attendance guard.',
+          description: 'Offline-first student planner with timetable, packing lists, study timer, flashcards, weighted grades, Matura countdown, and Librus sync.',
           theme_color: '#09090B',
           background_color: '#09090B',
           display: 'standalone',
@@ -44,12 +44,45 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Dziś / Today',
+              short_name: 'Today',
+              url: './?page=0',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Plan / Schedule',
+              short_name: 'Schedule',
+              url: './?page=1',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Nauka / Study Hub',
+              short_name: 'Study',
+              url: './?page=2',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Plecak / Bag',
+              short_name: 'Bag',
+              url: './?page=3',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
-          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallbackDenylist: [/^\/api\//, /librus-sync\.enc\.json/],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /librus-sync\.enc\.json/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

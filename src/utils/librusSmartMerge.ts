@@ -1,5 +1,6 @@
 import type {
   AppLanguage,
+  AttendanceSubjectRecord,
   GradeEntry,
   HomeworkItem,
   LessonSlot,
@@ -7,6 +8,7 @@ import type {
   LibrusSyncPayload,
   LibrusSyncScope,
   LibrusWorkspaceData,
+  LuckyNumberInfo,
   OneOffTask,
   ScheduleExemption,
   SchoolMessage,
@@ -250,6 +252,12 @@ export function smartMergeLibrusSync(params: {
   let nextOneOffTasks = replacingSample ? [] : [...base.oneOffTasks];
   let nextMessages = replacingSample ? [] : [...base.messages];
   let nextGrades = replacingSample ? [] : [...(base.grades ?? [])];
+  let nextAttendance: AttendanceSubjectRecord[] = replacingSample
+    ? []
+    : [...(base.attendance ?? [])];
+  let nextLuckyNumber: LuckyNumberInfo | null | undefined = replacingSample
+    ? null
+    : base.luckyNumber;
 
   let addedLessons = 0;
   let updatedLessons = 0;
@@ -260,6 +268,8 @@ export function smartMergeLibrusSync(params: {
   let addedMessages = 0;
   let addedGrades = 0;
   let updatedGrades = 0;
+  let updatedAttendance = 0;
+  let syncedLuckyNumberValue: number | null | undefined;
   const newlyCancelledLessons: LessonSlot[] = [];
 
   // 1. Timetable & Cancellations / Substitutions
@@ -583,6 +593,48 @@ export function smartMergeLibrusSync(params: {
     });
   }
 
+  // 6. Attendance per subject (matches by normalized subject name, preserves manual-only subjects)
+  if (scope.attendance !== false && Array.isArray(payload.attendance) && payload.attendance.length > 0) {
+    const bySubject = new Map<string, number>();
+    nextAttendance.forEach((rec, idx) => {
+      bySubject.set(norm(rec.subject), idx);
+    });
+
+    for (const incoming of payload.attendance) {
+      const key = norm(incoming.subject);
+      if (!key) continue;
+      const idx = bySubject.get(key);
+      if (idx === undefined) {
+        nextAttendance.push(incoming);
+        bySubject.set(key, nextAttendance.length - 1);
+        updatedAttendance += 1;
+      } else {
+        const prev = nextAttendance[idx];
+        const changed =
+          prev.attended !== incoming.attended ||
+          prev.absent !== incoming.absent ||
+          prev.late !== incoming.late;
+        if (changed) {
+          updatedAttendance += 1;
+        }
+        nextAttendance[idx] = {
+          ...prev,
+          subject: incoming.subject || prev.subject,
+          attended: incoming.attended,
+          absent: incoming.absent,
+          late: incoming.late,
+        };
+      }
+    }
+    nextAttendance.sort((a, b) => a.subject.localeCompare(b.subject, 'pl'));
+  }
+
+  // 7. Lucky Number (Szczęśliwy Numerek)
+  if (scope.luckyNumber !== false && payload.luckyNumber) {
+    nextLuckyNumber = payload.luckyNumber;
+    syncedLuckyNumberValue = payload.luckyNumber.number;
+  }
+
   const totalChanges =
     addedLessons +
     updatedLessons +
@@ -592,7 +644,8 @@ export function smartMergeLibrusSync(params: {
     addedTasks +
     addedMessages +
     addedGrades +
-    updatedGrades;
+    updatedGrades +
+    updatedAttendance;
 
   const updatedWorkspace: LibrusWorkspaceData = {
     ...base,
@@ -608,6 +661,8 @@ export function smartMergeLibrusSync(params: {
     oneOffTasks: nextOneOffTasks,
     messages: nextMessages,
     grades: nextGrades,
+    attendance: nextAttendance,
+    luckyNumber: nextLuckyNumber,
   };
 
   return {
@@ -623,6 +678,8 @@ export function smartMergeLibrusSync(params: {
       addedMessages,
       addedGrades,
       updatedGrades,
+      updatedAttendance,
+      luckyNumber: syncedLuckyNumberValue ?? null,
       totalChanges,
     },
     newlyCancelledLessons,
@@ -685,6 +742,24 @@ export function formatSyncDiffSummary(diff: LibrusSyncDiffSummary, lang: AppLang
         lang,
         `+${gradeDelta} ${gradeDelta === 1 ? 'ocena' : gradeDelta < 5 ? 'oceny' : 'ocen'}`,
         `+${gradeDelta} grade${gradeDelta === 1 ? '' : 's'}`,
+      ),
+    );
+  }
+  if ((diff.updatedAttendance ?? 0) > 0) {
+    parts.push(
+      tr(
+        lang,
+        `frekwencja (${diff.updatedAttendance})`,
+        `attendance (${diff.updatedAttendance})`,
+      ),
+    );
+  }
+  if (typeof diff.luckyNumber === 'number' && diff.luckyNumber > 0) {
+    parts.push(
+      tr(
+        lang,
+        `numerek #${diff.luckyNumber}`,
+        `lucky #${diff.luckyNumber}`,
       ),
     );
   }

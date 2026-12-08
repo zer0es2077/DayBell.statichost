@@ -3,10 +3,14 @@ import {
   Bell,
   ChevronDown,
   ChevronUp,
+  EyeOff,
+  Gamepad2,
   Globe,
+  Hash,
   Lock,
   LockOpen,
   Mail,
+  MapPin,
   Moon,
   Plus,
   Sun,
@@ -24,12 +28,15 @@ import type {
   LibrusSyncDiffSummary,
   LibrusSyncSettings,
   PackingScheduleMode,
+  PolishVoivodeship,
   ScheduleExemption,
   SmartRule,
+  StealthArcadeSettings,
   UserSettings,
   SharedClassLink,
 } from '../types';
 import { tr } from '../utils/i18n';
+import { POLISH_VOIVODESHIPS } from '../utils/polishHolidays';
 import { formatShortDate } from '../utils/packingEngine';
 import { useSavedScroll } from '../hooks/useSavedScroll';
 import {
@@ -130,6 +137,7 @@ interface SettingsPageProps {
   googleSchoolError: string | null;
   onSyncGoogleSchool: () => Promise<void>;
   onForceReconsentGoogle: () => Promise<void>;
+  onOpenStealthArcade?: () => void;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -205,9 +213,19 @@ export function SettingsPage({
   googleSchoolError,
   onSyncGoogleSchool,
   onForceReconsentGoogle,
+  onOpenStealthArcade,
 }: SettingsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const theme: AppTheme = settings.theme === 'light' ? 'light' : 'dark';
+  const stealth: StealthArcadeSettings = {
+    disguiseMode: settings.stealthArcade?.disguiseMode ?? false,
+    soundEnabled: settings.stealthArcade?.soundEnabled ?? false,
+    hideTargetPage: settings.stealthArcade?.hideTargetPage ?? 0,
+    bossKeyCode: settings.stealthArcade?.bossKeyCode ?? 'Escape',
+  };
+  const updateStealth = (patch: Partial<StealthArcadeSettings>) => {
+    onUpdateSettings({ stealthArcade: { ...stealth, ...patch } });
+  };
 
   const [newPlaceName, setNewPlaceName] = useState('');
   const [newPlaceDays, setNewPlaceDays] = useState<DayOfWeek[]>([1, 3, 5]);
@@ -434,6 +452,183 @@ export function SettingsPage({
                 {tr(lang, 'Wyczyść dane lokalne', 'Clear Local Data')}
               </button>
             </div>
+          </section>
+        </div>
+
+        {/* Section 1B: School Profile & Stealth Break Mode */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* School Profile: Diary Number & Voivodeship */}
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
+                {tr(lang, 'Profil szkolny', 'School Profile')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                {tr(
+                  lang,
+                  'Używane do powiadomień o szczęśliwym numerku i odliczania ferii zimowych.',
+                  'Used for Lucky Number alerts and regional winter break countdowns.',
+                )}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Hash className="h-4 w-4 text-slate-400 dark:text-zinc-500 shrink-0" />
+                <div className="min-w-0">
+                  <label
+                    htmlFor="settings-diary-number"
+                    className="block text-sm font-medium text-slate-800 dark:text-zinc-200"
+                  >
+                    {tr(lang, 'Twój numer w dzienniku', 'Your Class Diary Number')}
+                  </label>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">
+                    {tr(lang, '1–45 (dla Szczęśliwego Numerka)', '1–45 (highlights your Lucky Number)')}
+                  </div>
+                </div>
+              </div>
+              <input
+                id="settings-diary-number"
+                type="number"
+                min={1}
+                max={45}
+                value={settings.diaryNumber ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (!val) {
+                    onUpdateSettings({ diaryNumber: undefined });
+                    return;
+                  }
+                  const n = Math.max(1, Math.min(45, Math.round(Number(val))));
+                  if (Number.isFinite(n)) onUpdateSettings({ diaryNumber: n });
+                }}
+                placeholder="—"
+                className="w-20 min-h-[40px] px-3 text-center font-mono text-sm font-semibold tabular-nums bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500 shrink-0"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-zinc-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <MapPin className="h-4 w-4 text-slate-400 dark:text-zinc-500 shrink-0" />
+                <div className="min-w-0">
+                  <label
+                    htmlFor="settings-voivodeship"
+                    className="block text-sm font-medium text-slate-800 dark:text-zinc-200"
+                  >
+                    {tr(lang, 'Województwo', 'Voivodeship')}
+                  </label>
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">
+                    {tr(lang, 'Terminy ferii zimowych', 'Winter break schedule')}
+                  </div>
+                </div>
+              </div>
+              <select
+                id="settings-voivodeship"
+                value={settings.voivodeship ?? 'mazowieckie'}
+                onChange={(e) =>
+                  onUpdateSettings({ voivodeship: e.target.value as PolishVoivodeship })
+                }
+                className="min-h-[40px] max-w-[190px] px-3 text-xs font-semibold bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
+              >
+                {POLISH_VOIVODESHIPS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {lang === 'pl' ? v.labelPl : v.labelEn}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          {/* Hidden Stealth Break Mode & Boss Key */}
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
+                  <EyeOff className="h-4 w-4 text-slate-500 dark:text-zinc-400 shrink-0" />
+                  <span>{tr(lang, 'Ukryta strefa przerw', 'Stealth Break Mode')}</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                  {tr(
+                    lang,
+                    'Otwórz skrótem Ctrl+Shift+G, Alt+G lub 5 szybkimi kliknięciami w logo DayBell. Natychmiastowe ukrycie klawiszem Boss Key.',
+                    'Open with Ctrl+Shift+G, Alt+G, or 5 quick taps on the DayBell logo. Instant 0ms hide with Boss Key.',
+                  )}
+                </p>
+              </div>
+              {onOpenStealthArcade && (
+                <button
+                  type="button"
+                  onClick={onOpenStealthArcade}
+                  className="min-h-[38px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  {tr(lang, 'Otwórz', 'Launch')}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-boss-key"
+                  className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400"
+                >
+                  {tr(lang, 'Klawisz ukrywania (Boss Key)', 'Instant Boss Key')}
+                </label>
+                <select
+                  id="settings-boss-key"
+                  value={stealth.bossKeyCode}
+                  onChange={(e) =>
+                    updateStealth({
+                      bossKeyCode: e.target.value as StealthArcadeSettings['bossKeyCode'],
+                    })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-semibold bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                >
+                  <option value="Escape">Esc ({tr(lang, 'domyślnie', 'default')})</option>
+                  <option value="Shift+H">Shift + H</option>
+                  <option value="Backquote">` (Tylda / Backtick)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="settings-decoy-page"
+                  className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400"
+                >
+                  {tr(lang, 'Ekran po ukryciu', 'Hide Target Screen')}
+                </label>
+                <select
+                  id="settings-decoy-page"
+                  value={String(stealth.hideTargetPage)}
+                  onChange={(e) =>
+                    updateStealth({
+                      hideTargetPage: e.target.value === '2' ? 2 : 0,
+                    })
+                  }
+                  className="w-full min-h-[40px] px-3 text-xs font-semibold bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
+                >
+                  <option value="0">{tr(lang, 'Dziś (Plan dnia)', 'Today (Daily Plan)')}</option>
+                  <option value="2">{tr(lang, 'Nauka (Notatnik i Fokus)', 'Study Hub (Notes & Focus)')}</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-zinc-800 cursor-pointer">
+              <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+                {tr(
+                  lang,
+                  'Domyślny kamuflaż notatnika (monochromatyczny)',
+                  'Default monochrome notebook disguise mode',
+                )}
+              </span>
+              <input
+                type="checkbox"
+                checked={stealth.disguiseMode}
+                onChange={(e) => updateStealth({ disguiseMode: e.target.checked })}
+                className="h-4 w-4 accent-blue-600 shrink-0"
+              />
+            </label>
           </section>
         </div>
 

@@ -3,6 +3,7 @@ import { CloudUpload, FileText, Plus, QrCode, Trash2, Users, X } from 'lucide-re
 import type { AppLanguage, SchoolTest, SharedClassLink, SharedPackPayload } from '../types';
 import { tr } from '../utils/i18n';
 import { formatShortDate } from '../utils/packingEngine';
+import { WhiteboardPhotoStrip } from './WhiteboardPhotoStrip';
 
 interface ExamNotesModalProps {
   test: SchoolTest;
@@ -10,6 +11,7 @@ interface ExamNotesModalProps {
   classLink: SharedClassLink | null;
   onAddNote: (testId: string, text: string) => void;
   onDeleteNote: (testId: string, noteId: string) => void;
+  onUpdatePhotoIds?: (testId: string, photoIds: string[]) => void;
   onOpenSyncPanel: () => void;
   onSharePack?: (payload: SharedPackPayload) => void;
   onClose: () => void;
@@ -36,6 +38,7 @@ export function ExamNotesModal({
   classLink,
   onAddNote,
   onDeleteNote,
+  onUpdatePhotoIds,
   onOpenSyncPanel,
   onSharePack,
   onClose,
@@ -173,6 +176,17 @@ export function ExamNotesModal({
                 </p>
               </div>
             ))
+          )}
+
+          {onUpdatePhotoIds && (
+            <div className="pt-3 border-t border-slate-100 dark:border-zinc-800">
+              <WhiteboardPhotoStrip
+                lang={lang}
+                compact
+                photoIds={test.photoIds ?? []}
+                onChangePhotoIds={(nextIds) => onUpdatePhotoIds(test.id, nextIds)}
+              />
+            </div>
           )}
         </div>
 

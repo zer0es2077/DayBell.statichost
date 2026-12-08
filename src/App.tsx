@@ -26,11 +26,13 @@ import { MessagesView } from './components/MessagesView';
 import { MomentShortsPage } from './components/MomentShortsPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { usePWAUpdate } from './hooks/usePWAInstall';
 import { QuestCaptureModal, type QuestCaptureTab } from './components/QuestCaptureModal';
 import { QuickActionSheet } from './components/QuickActionSheet';
 import { QuickCaptureBar } from './components/QuickCaptureBar';
 import { SettingsPage } from './components/SettingsPage';
 import { SharePackModal } from './components/SharePackModal';
+import { StealthArcadeOverlay } from './components/StealthArcadeOverlay';
 import { StudyHubPage, type StudySubTab } from './components/StudyHubPage';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
 import type { WizardKind } from './components/StepAddWizard';
@@ -110,6 +112,7 @@ import type {
   LibrusSyncPayload,
   LibrusSyncSettings,
   LibrusWorkspaceData,
+  OneOffTask,
   OptionalDecision,
   ParsedCommandIntent,
   PersonalSyncPayload,
@@ -120,6 +123,7 @@ import type {
   SharedClassPayload,
   SharedPackPayload,
   SmartRule,
+  StealthArcadeSettings,
   StudyPlan,
   SubjectKit,
   SubjectNote,
@@ -220,6 +224,7 @@ function createEmptyWorkspace(weekStart: string, lang: AppLanguage): LibrusWorks
 }
 
 export default function App() {
+  usePWAUpdate();
   const [todayYmd, setTodayYmd] = useState<string>(() => getTodayYmd());
   const defaultWeekStart = useMemo(() => getMondayYmd(todayYmd), [todayYmd]);
 
@@ -232,15 +237,35 @@ export default function App() {
       scheduleSubView?: ScheduleSubView;
     } | null>('daybell_nav_state_v1', null);
     const today = getTodayYmd();
+
+    // Respect PWA Home Screen shortcut query (?page=0..4) if launched from a shortcut
+    let shortcutPage: PageIndex | null = null;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const rawPage = params.get('page');
+      if (rawPage !== null && /^[0-4]$/.test(rawPage)) {
+        shortcutPage = Number(rawPage) as PageIndex;
+      }
+      if (params.has('page') || params.has('_r')) {
+        params.delete('page');
+        params.delete('_r');
+        const cleanQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState(null, '', cleanUrl);
+      }
+    }
+
     const page: PageIndex =
-      raw &&
-      (raw.activePage === 0 ||
-        raw.activePage === 1 ||
-        raw.activePage === 2 ||
-        raw.activePage === 3 ||
-        raw.activePage === 4)
-        ? raw.activePage
-        : 0;
+      shortcutPage !== null
+        ? shortcutPage
+        : raw &&
+            (raw.activePage === 0 ||
+              raw.activePage === 1 ||
+              raw.activePage === 2 ||
+              raw.activePage === 3 ||
+              raw.activePage === 4)
+          ? raw.activePage
+          : 0;
     const restoredFeedDate =
       raw?.feedDate &&
       /^\d{4}-\d{2}-\d{2}$/.test(raw.feedDate) &&
@@ -250,7 +275,9 @@ export default function App() {
     const subView: ScheduleSubView =
       raw?.scheduleSubView === 'month' ||
       raw?.scheduleSubView === 'upcoming' ||
-      raw?.scheduleSubView === 'notices'
+      raw?.scheduleSubView === 'projects' ||
+      raw?.scheduleSubView === 'notices' ||
+      raw?.scheduleSubView === 'directory'
         ? raw.scheduleSubView
         : 'week';
     return { page, restoredFeedDate, subView };
@@ -267,6 +294,8 @@ export default function App() {
   const [scheduleNavSeq, setScheduleNavSeq] = useState(0);
   const [settingsOpenLibrusSync, setSettingsOpenLibrusSync] = useState(false);
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
+  const [arcadeOpen, setArcadeOpen] = useState(false);
+  const logoTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
 
   // Persist current tab, selected date, and schedule subview so reopening returns to the exact spot
   useEffect(() => {
@@ -3194,6 +3223,115 @@ export default function App() {
     clearShareHash();
   };
 
+  const handleApplyRevisionTasks = (tasks: OneOffTask[]) => {
+    updateWorkspace((prev) => {
+      const kept = prev.oneOffTasks.filter(
+        (t) => t.sourceTag !== 'revision-plan' || t.completed,
+      );
+      return {
+        ...prev,
+        oneOffTasks: [...tasks, ...kept],
+      };
+    });
+  };
+
+  const handleClearRevisionTasks = () => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      oneOffTasks: prev.oneOffTasks.filter((t) => t.sourceTag !== 'revision-plan'),
+    }));
+  };
+
+  const handleUpdateTestPhotoIds = (testId: string, photoIds: string[]) => {
+    updateWorkspace((prev) => ({
+      ...prev,
+      tests: prev.tests.map((t) => (t.id === testId ? { ...t, photoIds } : t)),
+    }));
+  };
+
+  const handleSaveTeacherNotes = (teacherNotes: Record<string, string>) => {
+    updateWorkspace((prev) => ({ ...prev, teacherNotes }));
+  };
+
+  const stealthSettings: StealthArcadeSettings = useMemo(
+    () => ({
+      disguiseMode: settings.stealthArcade?.disguiseMode ?? false,
+      soundEnabled: settings.stealthArcade?.soundEnabled ?? false,
+      hideTargetPage: settings.stealthArcade?.hideTargetPage ?? 0,
+      bossKeyCode: settings.stealthArcade?.bossKeyCode ?? 'Escape',
+    }),
+    [settings.stealthArcade],
+  );
+
+  const handleInstantHideArcade = useCallback(() => {
+    setArcadeOpen(false);
+    setActivePage(stealthSettings.hideTargetPage);
+  }, [stealthSettings.hideTargetPage]);
+
+  const handleBrandTap = () => {
+    const now = Date.now();
+    const prev = logoTapRef.current;
+    if (now - prev.lastAt <= 1800) {
+      const nextCount = prev.count + 1;
+      if (nextCount >= 5) {
+        logoTapRef.current = { count: 0, lastAt: 0 };
+        setArcadeOpen(true);
+        return;
+      }
+      logoTapRef.current = { count: nextCount, lastAt: now };
+    } else {
+      logoTapRef.current = { count: 1, lastAt: now };
+    }
+    setActivePage(0);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (arcadeOpen) {
+        const isEsc = e.key === 'Escape';
+        const isShiftH =
+          stealthSettings.bossKeyCode === 'Shift+H' &&
+          e.shiftKey &&
+          e.key.toLowerCase() === 'h';
+        const isBackquote =
+          stealthSettings.bossKeyCode === 'Backquote' &&
+          (e.code === 'Backquote' || e.key === '`');
+        if (isEsc || isShiftH || isBackquote) {
+          e.preventDefault();
+          e.stopPropagation();
+          setArcadeOpen(false);
+          setActivePage(stealthSettings.hideTargetPage);
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isTypingField =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      const isCtrlShiftG =
+        (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g';
+      const isAltG =
+        !isTypingField &&
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === 'g';
+
+      if (isCtrlShiftG || isAltG) {
+        e.preventDefault();
+        setArcadeOpen(true);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [arcadeOpen, stealthSettings.bossKeyCode, stealthSettings.hideTargetPage]);
+
   const navItems: Array<{
     index: PageIndex;
     label: string;
@@ -3219,7 +3357,7 @@ export default function App() {
       <header className="hidden lg:flex h-14 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-6 items-center justify-between gap-6 z-30">
         <button
           type="button"
-          onClick={() => setActivePage(0)}
+          onClick={handleBrandTap}
           className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
         >
           DayBell
@@ -3310,13 +3448,14 @@ export default function App() {
       <header className="flex lg:hidden h-12 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-4 items-center justify-between gap-3 z-30">
         <button
           type="button"
-          onClick={() => setActivePage(0)}
+          onClick={handleBrandTap}
           className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
         >
           DayBell
         </button>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          <PWAInstallButton lang={lang} variant="compact" />
           <button
             type="button"
             onClick={handleToggleTheme}
@@ -3422,6 +3561,7 @@ export default function App() {
               projects={workspace?.projects ?? []}
               onToggleProjectMilestone={handleToggleProjectMilestone}
               onLaunchFocus={handleLaunchFocusFromToday}
+              luckyNumber={workspace?.luckyNumber ?? null}
             />
           )}
 
@@ -3488,6 +3628,8 @@ export default function App() {
               projects={workspace?.projects ?? []}
               onSaveProjects={handleSaveProjects}
               onLaunchFocus={handleLaunchFocusFromToday}
+              teacherNotes={workspace?.teacherNotes ?? {}}
+              onSaveTeacherNotes={handleSaveTeacherNotes}
             />
           )}
 
@@ -3535,6 +3677,11 @@ export default function App() {
                 onSaveWeeklyReview={handleSaveWeeklyReview}
                 onSharePack={setSharePackPayload}
                 onOpenLibrusSyncSettings={openLibrusAutoSyncSettings}
+                voivodeship={settings.voivodeship ?? 'mazowieckie'}
+                onChangeVoivodeship={(v) => handleUpdateSettings({ voivodeship: v })}
+                personalBlocks={settings.personalTimeBlocks ?? []}
+                onApplyRevisionTasks={handleApplyRevisionTasks}
+                onClearRevisionTasks={handleClearRevisionTasks}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -3689,6 +3836,7 @@ export default function App() {
               googleSchoolError={googleSchoolError}
               onSyncGoogleSchool={handleSyncGoogleSchool}
               onForceReconsentGoogle={handleForceReconsentGoogle}
+              onOpenStealthArcade={() => setArcadeOpen(true)}
             />
           )}
         </div>
@@ -3974,6 +4122,7 @@ export default function App() {
           classLink={classLink}
           onAddNote={handleAddExamNote}
           onDeleteNote={handleDeleteExamNote}
+          onUpdatePhotoIds={handleUpdateTestPhotoIds}
           onOpenSyncPanel={openSyncPanel}
           onSharePack={setSharePackPayload}
           onClose={() => setActiveNotesTestId(null)}
@@ -4083,6 +4232,19 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Hidden Stealth Classroom Arcade (stays mounted with hidden class for 0ms Boss Key hide) */}
+      <StealthArcadeOverlay
+        lang={lang}
+        isOpen={arcadeOpen}
+        settings={stealthSettings}
+        onUpdateSettings={(patch) =>
+          handleUpdateSettings({
+            stealthArcade: { ...stealthSettings, ...patch },
+          })
+        }
+        onInstantHide={handleInstantHideArcade}
+      />
     </div>
   );
 }

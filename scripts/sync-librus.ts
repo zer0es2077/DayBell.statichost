@@ -50,7 +50,7 @@ async function main() {
 
   // Never log personal school text or credentials — log counts only
   console.log(
-    `[daybell-sync] Encrypted feed written (${payload.lessons.length} lessons, ${payload.exemptions.length} cancellations, ${payload.tests.length} tests, ${payload.homework.length} homework, ${payload.messages.length} notices, ${payload.grades?.length ?? 0} grades).`,
+    `[daybell-sync] Encrypted feed written (${payload.lessons.length} lessons, ${payload.exemptions.length} cancellations, ${payload.tests.length} tests, ${payload.homework.length} homework, ${payload.messages.length} notices, ${payload.grades?.length ?? 0} grades, ${payload.attendance?.length ?? 0} attendance subjects, lucky #${payload.luckyNumber?.number ?? '-'}).`,
   );
 }
 

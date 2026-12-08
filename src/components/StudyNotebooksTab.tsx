@@ -27,6 +27,7 @@ import type {
 import { BUILTIN_CKE_FORMULAS } from '../data/polishStudyPresets';
 import { tr } from '../utils/i18n';
 import { formatShortDate } from '../utils/packingEngine';
+import { WhiteboardPhotoStrip } from './WhiteboardPhotoStrip';
 
 type NotebookSection = 'notes' | 'syllabus' | 'formulas';
 
@@ -841,6 +842,14 @@ export function StudyNotebooksTab({
                     />
                   </div>
                 )}
+
+                <div className="pt-3 border-t border-slate-100 dark:border-zinc-800">
+                  <WhiteboardPhotoStrip
+                    lang={lang}
+                    photoIds={activeNote.photoIds ?? []}
+                    onChangePhotoIds={(photoIds) => handleUpdateActiveNote({ photoIds })}
+                  />
+                </div>
               </>
             )}
           </div>
