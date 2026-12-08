@@ -42,9 +42,9 @@ export function TeacherDirectoryView({
     const roomMap = new Map<string, Set<string>>();
 
     for (const lesson of timetable) {
-      const tName = lesson.teacher.trim();
-      const room = lesson.room.trim();
-      const sub = lesson.subject.trim();
+      const tName = (lesson.teacher || '').trim();
+      const room = (lesson.room || '').trim();
+      const sub = (lesson.subject || '').trim();
       if (room && sub) {
         const set = roomMap.get(room) ?? new Set<string>();
         set.add(sub);
@@ -64,7 +64,7 @@ export function TeacherDirectoryView({
     }
 
     for (const test of tests) {
-      const tName = test.teacher.trim();
+      const tName = (test.teacher || '').trim();
       if (!tName) continue;
       const entry = teacherMap.get(tName) ?? {
         subjects: new Set<string>(),
@@ -72,13 +72,14 @@ export function TeacherDirectoryView({
         lessons: 0,
         exams: 0,
       };
-      if (test.subject.trim()) entry.subjects.add(test.subject.trim());
+      const testSubject = (test.subject || '').trim();
+      if (testSubject) entry.subjects.add(testSubject);
       if (test.date >= todayYmd) entry.exams += 1;
       teacherMap.set(tName, entry);
     }
 
     for (const msg of messages) {
-      const author = msg.author.trim();
+      const author = (msg.author || '').trim();
       if (!author || author === 'Szkoła' || author === 'Librus Terminarz') continue;
       if (!teacherMap.has(author) && author.includes(' ')) {
         teacherMap.set(author, {

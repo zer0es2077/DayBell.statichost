@@ -167,10 +167,11 @@ export function LibrusAutoSyncPanel({
   };
 
   const toggleScope = (key: keyof LibrusSyncScope) => {
+    const currentlyEnabled = syncSettings.scope[key] !== false;
     onUpdateSyncSettings({
       scope: {
         ...syncSettings.scope,
-        [key]: !syncSettings.scope[key],
+        [key]: !currentlyEnabled,
       },
     });
   };

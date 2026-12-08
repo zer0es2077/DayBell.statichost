@@ -3271,11 +3271,11 @@ export default function App() {
   const handleBrandTap = () => {
     const now = Date.now();
     const prev = logoTapRef.current;
-    if (now - prev.lastAt <= 1800) {
+    if (now - prev.lastAt <= 2200) {
       const nextCount = prev.count + 1;
       if (nextCount >= 5) {
         logoTapRef.current = { count: 0, lastAt: 0 };
-        setArcadeOpen(true);
+        setArcadeOpen((open) => !open);
         return;
       }
       logoTapRef.current = { count: nextCount, lastAt: now };
@@ -3287,16 +3287,20 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const keyLower = e.key.toLowerCase();
+      const isGKey = e.code === 'KeyG' || keyLower === 'g';
+      const isHKey = e.code === 'KeyH' || keyLower === 'h';
+      const isCtrlShiftG = (e.ctrlKey || e.metaKey) && e.shiftKey && isGKey;
+      const isAltG = e.altKey && !e.metaKey && isGKey;
+
       if (arcadeOpen) {
         const isEsc = e.key === 'Escape';
         const isShiftH =
-          stealthSettings.bossKeyCode === 'Shift+H' &&
-          e.shiftKey &&
-          e.key.toLowerCase() === 'h';
+          stealthSettings.bossKeyCode === 'Shift+H' && e.shiftKey && isHKey;
         const isBackquote =
           stealthSettings.bossKeyCode === 'Backquote' &&
-          (e.code === 'Backquote' || e.key === '`');
-        if (isEsc || isShiftH || isBackquote) {
+          (e.code === 'Backquote' || e.key === '`' || e.key === '~');
+        if (isEsc || isShiftH || isBackquote || isCtrlShiftG || isAltG) {
           e.preventDefault();
           e.stopPropagation();
           setArcadeOpen(false);
@@ -3306,24 +3310,17 @@ export default function App() {
       }
 
       const target = e.target as HTMLElement | null;
-      const isTypingField =
+      const isTypingField = Boolean(
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
 
-      const isCtrlShiftG =
-        (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g';
-      const isAltG =
-        !isTypingField &&
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        e.key.toLowerCase() === 'g';
-
-      if (isCtrlShiftG || isAltG) {
+      if (isCtrlShiftG || (!isTypingField && isAltG)) {
         e.preventDefault();
+        e.stopPropagation();
         setArcadeOpen(true);
       }
     };
@@ -3358,7 +3355,7 @@ export default function App() {
         <button
           type="button"
           onClick={handleBrandTap}
-          className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
+          className="select-none text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
         >
           DayBell
         </button>
@@ -3449,7 +3446,7 @@ export default function App() {
         <button
           type="button"
           onClick={handleBrandTap}
-          className="text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
+          className="select-none text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
         >
           DayBell
         </button>

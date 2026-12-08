@@ -460,12 +460,20 @@ function GameSnake({
       ctx.stroke();
     }
 
+    const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x, y, w, h, r);
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+      ctx.fill();
+    };
+
     // Food
     const food = foodRef.current;
     ctx.fillStyle = disguise ? (isDark ? '#a1a1aa' : '#334155') : '#e11d48';
-    ctx.beginPath();
-    ctx.roundRect(food.x * cell + 3, food.y * cell + 3, cell - 6, cell - 6, 4);
-    ctx.fill();
+    drawRoundedRect(food.x * cell + 3, food.y * cell + 3, cell - 6, cell - 6, 4);
 
     // Snake
     snakeRef.current.forEach((seg, idx) => {
@@ -474,9 +482,7 @@ function GameSnake({
       } else {
         ctx.fillStyle = idx === 0 ? '#2563eb' : '#3b82f6';
       }
-      ctx.beginPath();
-      ctx.roundRect(seg.x * cell + 1.5, seg.y * cell + 1.5, cell - 3, cell - 3, idx === 0 ? 5 : 3);
-      ctx.fill();
+      drawRoundedRect(seg.x * cell + 1.5, seg.y * cell + 1.5, cell - 3, cell - 3, idx === 0 ? 5 : 3);
     });
   }, [disguise]);
 
@@ -549,17 +555,25 @@ function GameSnake({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const startIfTitle = () => {
+        if (status === 'TITLE_MENU') startNew();
+        else if (status === 'PAUSED') setStatus('PLAYING');
+      };
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
+        startIfTitle();
         queueDir(0, -1);
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();
+        startIfTitle();
         queueDir(0, 1);
       } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
+        startIfTitle();
         queueDir(-1, 0);
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
+        startIfTitle();
         queueDir(1, 0);
       } else if (e.key === ' ') {
         e.preventDefault();
@@ -1269,6 +1283,12 @@ function GameBlockDrop({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === ' ' && status !== 'PLAYING') {
+        e.preventDefault();
+        if (status === 'PAUSED') setStatus('PLAYING');
+        else startNew();
+        return;
+      }
       if (status !== 'PLAYING') return;
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
@@ -1289,7 +1309,7 @@ function GameBlockDrop({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, hardDrop, moveX, rotatePiece, status, stepDown]);
+  }, [active, hardDrop, moveX, rotatePiece, startNew, status, stepDown]);
 
   return (
     <div className="max-w-sm mx-auto space-y-3">

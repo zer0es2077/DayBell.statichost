@@ -149,9 +149,9 @@ export function StudyHubPage({
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
-    timetable.forEach((l) => l.subject.trim() && set.add(l.subject.trim()));
-    tests.forEach((t) => t.subject.trim() && set.add(t.subject.trim()));
-    homework.forEach((h) => h.subject.trim() && set.add(h.subject.trim()));
+    timetable.forEach((l) => (l.subject || '').trim() && set.add((l.subject || '').trim()));
+    tests.forEach((t) => (t.subject || '').trim() && set.add((t.subject || '').trim()));
+    homework.forEach((h) => (h.subject || '').trim() && set.add((h.subject || '').trim()));
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
   }, [timetable, tests, homework]);
 

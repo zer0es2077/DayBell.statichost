@@ -283,17 +283,17 @@ function normalizeTime(raw: unknown, fallback: string): string {
 
 async function fetchGatewayJson<T>(jar: ScopedCookieJar, endpoint: string): Promise<T | null> {
   const url = `https://synergia.librus.pl/gateway/api/2.0/${endpoint.replace(/^\/+/, '')}`;
-  const { response } = await librusFetch(jar, url, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      Referer: 'https://synergia.librus.pl/uczen/index',
-    },
-  });
-  if (!response.ok) return null;
-  const text = await response.text();
   try {
+    const { response } = await librusFetch(jar, url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: 'https://synergia.librus.pl/uczen/index',
+      },
+    });
+    if (!response.ok) return null;
+    const text = await response.text();
     return JSON.parse(text) as T;
   } catch {
     return null;

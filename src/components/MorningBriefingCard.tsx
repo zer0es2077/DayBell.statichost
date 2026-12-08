@@ -25,8 +25,8 @@ interface MorningBriefingCardProps {
   onGoToBag: () => void;
 }
 
-function toMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(':').map(Number);
+function toMinutes(hhmm: string | undefined): number {
+  const [h, m] = (hhmm || '').split(':').map(Number);
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
@@ -60,20 +60,22 @@ export function MorningBriefingCard({
           ? timetable.filter((l) => l.dayOfWeek === weekday)
           : [];
 
-    const sortedAll = [...dayLessons].sort((a, b) => a.lessonNumber - b.lessonNumber);
+    const sortedAll = [...dayLessons].sort(
+      (a, b) => (a.lessonNumber ?? 0) - (b.lessonNumber ?? 0),
+    );
     const dayExemptions = exemptions.filter((e) => e.date === selectedDate);
     const skippedSubjects = new Set(
       dayExemptions
         .filter((e) => e.kind === 'skip-subject' && e.subject)
-        .map((e) => e.subject!.toLowerCase()),
+        .map((e) => (e.subject || '').toLowerCase()),
     );
 
     const cancelled = sortedAll.filter(
-      (l) => l.isCancelled || skippedSubjects.has(l.subject.toLowerCase()),
+      (l) => l.isCancelled || skippedSubjects.has((l.subject || '').toLowerCase()),
     );
     const substitutions = sortedAll.filter((l) => l.isSubstitution && !l.isCancelled);
     const active = sortedAll.filter(
-      (l) => !l.isCancelled && !skippedSubjects.has(l.subject.toLowerCase()),
+      (l) => !l.isCancelled && !skippedSubjects.has((l.subject || '').toLowerCase()),
     );
 
     let sleepInMinutes = 0;
