@@ -22,6 +22,7 @@ import { ExamNotesModal } from './components/ExamNotesModal';
 import type { OwnerPinState } from './components/HomeImportPage';
 import { ImportModal } from './components/ImportModal';
 import { ImportReviewModal } from './components/ImportReviewModal';
+import { LessonNoteDrawer } from './components/LessonNoteDrawer';
 import { MessagesView } from './components/MessagesView';
 import { MomentShortsPage } from './components/MomentShortsPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -34,6 +35,7 @@ import { SettingsPage } from './components/SettingsPage';
 import { SharePackModal } from './components/SharePackModal';
 import { StealthArcadeOverlay } from './components/StealthArcadeOverlay';
 import { StudyHubPage, type StudySubTab } from './components/StudyHubPage';
+import { StudyNotesDecoyOverlay } from './components/StudyNotesDecoyOverlay';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
 import type { WizardKind } from './components/StepAddWizard';
 import { createExampleSchoolWeek } from './data/sampleSchedule';
@@ -114,6 +116,7 @@ import type {
   LibrusWorkspaceData,
   OneOffTask,
   OptionalDecision,
+  OralTrackerRecord,
   ParsedCommandIntent,
   PersonalSyncPayload,
   SchoolMessage,
@@ -143,6 +146,7 @@ import {
 import {
   DEFAULT_PACKING_STEPS,
   DEFAULT_SUBJECT_KITS,
+  addDaysYmd,
   buildDailyPackingPlan,
   classifyTestsByAdvanceNotice,
   getMondayYmd,
@@ -295,6 +299,9 @@ export default function App() {
   const [settingsOpenLibrusSync, setSettingsOpenLibrusSync] = useState(false);
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
   const [arcadeOpen, setArcadeOpen] = useState(false);
+  const [studyDecoyOpen, setStudyDecoyOpen] = useState(false);
+  const [activeLessonNoteSlot, setActiveLessonNoteSlot] = useState<LessonSlot | null>(null);
+  const [pasteDropOpen, setPasteDropOpen] = useState(false);
   const logoTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
 
   // Persist current tab, selected date, and schedule subview so reopening returns to the exact spot
@@ -3173,6 +3180,10 @@ export default function App() {
       }));
       setStudySubTab('flashcards');
       setActivePage(2);
+      showToast(
+        tr(lang, 'Zestaw fiszek zaimportowany', 'Flashcard Deck Imported'),
+        `${payload.title} (${payload.cards.length})`,
+      );
     } else if (payload.kind === 'exam-notes') {
       const nowIso = new Date().toISOString();
       const importedNotes: ExamSharedNote[] = payload.notes.map((text, idx) => ({
@@ -3218,9 +3229,227 @@ export default function App() {
         return { ...prev, tests: [...prev.tests, created] };
       });
       setActiveNotesTestId(targetTestId);
+    } else if (payload.kind === 'lesson-note') {
+      const nowIso = new Date().toISOString();
+      const importedNote: SubjectNote = {
+        id: `note-qr-${Date.now()}`,
+        noteKind: 'lesson',
+        subject: payload.subject,
+        title: payload.title,
+        content: payload.content,
+        lessonDate: payload.lessonDate,
+        lessonNumber: payload.lessonNumber,
+        teacher: payload.teacher,
+        room: payload.room,
+        updatedAt: nowIso,
+      };
+      updateWorkspace((prev) => {
+        const existing = prev.subjectNotes ?? [];
+        const dup = existing.some(
+          (n) =>
+            n.noteKind === 'lesson' &&
+            n.lessonDate === importedNote.lessonDate &&
+            n.subject.toLowerCase() === importedNote.subject.toLowerCase() &&
+            n.title.toLowerCase() === importedNote.title.toLowerCase(),
+        );
+        return {
+          ...prev,
+          subjectNotes: dup
+            ? existing.map((n) =>
+                n.noteKind === 'lesson' &&
+                n.lessonDate === importedNote.lessonDate &&
+                n.subject.toLowerCase() === importedNote.subject.toLowerCase() &&
+                n.title.toLowerCase() === importedNote.title.toLowerCase()
+                  ? { ...n, content: importedNote.content, updatedAt: nowIso }
+                  : n,
+              )
+            : [importedNote, ...existing],
+        };
+      });
+      setStudySubTab('notebooks');
+      setActivePage(2);
+      showToast(
+        tr(lang, 'Notatka z lekcji zapisana', 'Lesson Note Imported'),
+        `${payload.subject} · ${payload.title}`,
+      );
+    } else if (payload.kind === 'exam-bundle') {
+      const nowIso = new Date().toISOString();
+      const importedNotes: ExamSharedNote[] = payload.notes.map((text, idx) => ({
+        id: `note-${Date.now()}-${idx}`,
+        text,
+        author: tr(lang, 'Pakiet klasy (QR)', 'Class Bundle (QR)'),
+        updatedAt: nowIso,
+      }));
+      const existingMatch = (workspace?.tests ?? []).find(
+        (t) =>
+          t.date === payload.date &&
+          t.subject.toLowerCase() === payload.subject.toLowerCase(),
+      );
+      const targetTestId = existingMatch ? existingMatch.id : `test-bundle-${Date.now()}`;
+      updateWorkspace((prev) => {
+        const match = prev.tests.find(
+          (t) =>
+            t.id === targetTestId ||
+            (t.date === payload.date &&
+              t.subject.toLowerCase() === payload.subject.toLowerCase()),
+        );
+        const nextTests = match
+          ? prev.tests.map((t) => {
+              if (t.id !== match.id) return t;
+              const existingTexts = new Set(
+                (t.sharedNotes ?? []).map((n) => n.text.trim().toLowerCase()),
+              );
+              const fresh = importedNotes.filter(
+                (n) => !existingTexts.has(n.text.trim().toLowerCase()),
+              );
+              return { ...t, sharedNotes: [...(t.sharedNotes ?? []), ...fresh] };
+            })
+          : [
+              ...prev.tests,
+              {
+                id: targetTestId,
+                date: payload.date,
+                subject: payload.subject,
+                category: payload.category || tr(lang, 'Sprawdzian', 'Exam'),
+                title: payload.title,
+                description: payload.notes.join('\n'),
+                teacher: '',
+                source: 'manual' as const,
+                sharedNotes: importedNotes,
+              },
+            ];
+
+        const prevSyllabi = prev.examSyllabi ?? [];
+        const existingTopics = new Set(
+          prevSyllabi
+            .filter((s) => s.linkedTestId === targetTestId)
+            .map((s) => s.title.trim().toLowerCase()),
+        );
+        const freshTopics: ExamSyllabusTopic[] = (payload.syllabus ?? [])
+          .filter((title) => !existingTopics.has(title.trim().toLowerCase()))
+          .map((title, idx) => ({
+            id: `syl-qr-${Date.now()}-${idx}`,
+            subject: payload.subject,
+            linkedTestId: targetTestId,
+            title,
+            done: false,
+            confidence: 'low',
+          }));
+
+        let nextDecks = prev.flashcardDecks ?? [];
+        if (payload.cards && payload.cards.length > 0) {
+          const bundleDeck: FlashcardDeck = {
+            id: `deck-bundle-${Date.now()}`,
+            title: `${payload.title} (${tr(lang, 'Pakiet QR', 'QR Bundle')})`,
+            subject: payload.subject,
+            linkedTestId: targetTestId,
+            updatedAt: nowIso,
+            cards: payload.cards.map((c, idx) => ({
+              id: `fc-b-${Date.now()}-${idx}`,
+              front: c.f,
+              back: c.b,
+              easeFactor: 2.5,
+              intervalDays: 0,
+              repetitions: 0,
+              nextReviewDate: todayYmd,
+            })),
+          };
+          nextDecks = [bundleDeck, ...nextDecks];
+        }
+
+        return {
+          ...prev,
+          tests: nextTests,
+          examSyllabi: [...prevSyllabi, ...freshTopics],
+          flashcardDecks: nextDecks,
+        };
+      });
+      setActiveNotesTestId(targetTestId);
+      showToast(
+        tr(lang, 'Pakiet sprawdzianu zaimportowany', 'Exam Bundle Imported'),
+        `${payload.subject}: ${payload.title}`,
+      );
+    } else if (payload.kind === 'timetable-week') {
+      const monday = getMondayYmd(payload.weekStart || todayYmd);
+      const importedSlots: LessonSlot[] = payload.lessons.map((l, idx) => ({
+        id: `qr-lesson-${l.dow}-${l.n}-${Date.now()}-${idx}`,
+        dayOfWeek: l.dow,
+        date: l.d || addDaysYmd(monday, l.dow - 1),
+        lessonNumber: l.n,
+        startTime: l.s,
+        endTime: l.e,
+        subject: l.sub,
+        room: l.r ?? '',
+        teacher: l.t ?? '',
+        isCancelled: l.c === 1 ? true : undefined,
+        isSubstitution: l.u === 1 ? true : undefined,
+        note: l.note,
+      }));
+      const touchedDays = new Set(importedSlots.map((s) => s.dayOfWeek));
+      updateWorkspace((prev) => ({
+        ...prev,
+        weekStart: monday,
+        timetable: [
+          ...prev.timetable.filter((s) => !touchedDays.has(s.dayOfWeek)),
+          ...importedSlots,
+        ].sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.lessonNumber - b.lessonNumber),
+      }));
+      setScheduleSubView('week');
+      setActivePage(1);
+      showToast(
+        tr(lang, 'Plan tygodnia zaimportowany', 'Weekly Timetable Imported'),
+        tr(
+          lang,
+          `Wczytano ${importedSlots.length} lekcji na tydzień od ${monday}.`,
+          `Loaded ${importedSlots.length} lessons for week of ${monday}.`,
+        ),
+      );
     }
     setIncomingSharePack(null);
+    setPasteDropOpen(false);
     clearShareHash();
+  };
+
+  const handleSaveOralTrackers = (oralTrackers: Record<string, OralTrackerRecord>) => {
+    updateWorkspace((prev) => ({ ...prev, oralTrackers }));
+  };
+
+  const handleCreateFlashcardsFromNote = (
+    subject: string,
+    title: string,
+    pairs: Array<{ front: string; back: string }>,
+    linkedTestId?: string,
+  ) => {
+    if (pairs.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const newDeck: FlashcardDeck = {
+      id: `deck-note-${Date.now()}`,
+      title: `${title} (${tr(lang, 'z notatki', 'from note')})`,
+      subject,
+      linkedTestId,
+      updatedAt: nowIso,
+      cards: pairs.map((p, idx) => ({
+        id: `fc-n-${Date.now()}-${idx}`,
+        front: p.front,
+        back: p.back,
+        easeFactor: 2.5,
+        intervalDays: 0,
+        repetitions: 0,
+        nextReviewDate: todayYmd,
+      })),
+    };
+    updateWorkspace((prev) => ({
+      ...prev,
+      flashcardDecks: [newDeck, ...(prev.flashcardDecks ?? [])],
+    }));
+    showToast(
+      tr(lang, 'Fiszki utworzone z notatki', 'Flashcards Created from Note'),
+      tr(
+        lang,
+        `Dodano zestaw „${title}” (${pairs.length} fiszek) do Nauki → Fiszki.`,
+        `Added "${title}" (${pairs.length} cards) to Study → Flashcards.`,
+      ),
+    );
   };
 
   const handleApplyRevisionTasks = (tasks: OneOffTask[]) => {
@@ -3275,7 +3504,12 @@ export default function App() {
 
   const handleInstantHideArcade = useCallback(() => {
     setArcadeOpen(false);
-    setActivePage(stealthSettings.hideTargetPage);
+    if (stealthSettings.hideTargetPage === 'decoy') {
+      setStudyDecoyOpen(true);
+    } else {
+      setStudyDecoyOpen(false);
+      setActivePage(stealthSettings.hideTargetPage);
+    }
   }, [stealthSettings.hideTargetPage]);
 
   const handleBrandTap = () => {
@@ -3316,7 +3550,12 @@ export default function App() {
           e.preventDefault();
           e.stopPropagation();
           setArcadeOpen(false);
-          setActivePage(stealthSettings.hideTargetPage);
+          if (stealthSettings.hideTargetPage === 'decoy') {
+            setStudyDecoyOpen(true);
+          } else {
+            setStudyDecoyOpen(false);
+            setActivePage(stealthSettings.hideTargetPage);
+          }
         }
         return;
       }
@@ -3333,6 +3572,7 @@ export default function App() {
       if (isF9 || isAltShiftG || isCtrlShiftG || (!isTypingField && isAltG)) {
         e.preventDefault();
         e.stopPropagation();
+        setStudyDecoyOpen(false);
         setArcadeOpen(true);
       }
     };
@@ -3571,6 +3811,14 @@ export default function App() {
               onToggleProjectMilestone={handleToggleProjectMilestone}
               onLaunchFocus={handleLaunchFocusFromToday}
               luckyNumber={workspace?.luckyNumber ?? null}
+              subjectNotes={workspace?.subjectNotes ?? []}
+              grades={workspace?.grades ?? []}
+              oralTrackers={workspace?.oralTrackers ?? {}}
+              onOpenLessonNote={(lesson) => setActiveLessonNoteSlot(lesson)}
+              onOpenOralRadar={() => {
+                setStudySubTab('radar');
+                setActivePage(2);
+              }}
             />
           )}
 
@@ -3639,6 +3887,12 @@ export default function App() {
               onLaunchFocus={handleLaunchFocusFromToday}
               teacherNotes={workspace?.teacherNotes ?? {}}
               onSaveTeacherNotes={handleSaveTeacherNotes}
+              subjectNotes={workspace?.subjectNotes ?? []}
+              examSyllabi={workspace?.examSyllabi ?? []}
+              flashcardDecks={workspace?.flashcardDecks ?? []}
+              onOpenLessonNote={(lesson) => setActiveLessonNoteSlot(lesson)}
+              onSharePack={setSharePackPayload}
+              onOpenPasteDrop={() => setPasteDropOpen(true)}
             />
           )}
 
@@ -3691,6 +3945,12 @@ export default function App() {
                 personalBlocks={settings.personalTimeBlocks ?? []}
                 onApplyRevisionTasks={handleApplyRevisionTasks}
                 onClearRevisionTasks={handleClearRevisionTasks}
+                oralTrackers={workspace?.oralTrackers ?? {}}
+                luckyNumber={workspace?.luckyNumber ?? null}
+                diaryNumber={settings.diaryNumber}
+                onSaveOralTrackers={handleSaveOralTrackers}
+                onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
+                onOpenPasteDrop={() => setPasteDropOpen(true)}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -4143,14 +4403,29 @@ export default function App() {
         lang={lang}
         sharePayload={sharePackPayload}
         incomingPayload={incomingSharePack}
+        pasteModeOpen={pasteDropOpen}
         onClose={() => {
           setSharePackPayload(null);
+          setPasteDropOpen(false);
           if (incomingSharePack) {
             setIncomingSharePack(null);
             clearShareHash();
           }
         }}
         onImportPack={handleImportSharedPack}
+      />
+
+      {/* Quick In-Class Lesson Note Drawer */}
+      <LessonNoteDrawer
+        lang={lang}
+        lesson={activeLessonNoteSlot}
+        todayYmd={todayYmd}
+        notes={workspace?.subjectNotes ?? []}
+        tests={mergedTests}
+        onSaveNotes={handleSaveSubjectNotes}
+        onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
+        onSharePack={setSharePackPayload}
+        onClose={() => setActiveLessonNoteSlot(null)}
       />
 
       {/* 1-Click Shared Class Invite Onboarding Modal */}
@@ -4253,6 +4528,16 @@ export default function App() {
           })
         }
         onInstantHide={handleInstantHideArcade}
+      />
+
+      {/* 0ms Boss-Key Study Notes & Formula Sheet Decoy Screen */}
+      <StudyNotesDecoyOverlay
+        lang={lang}
+        isOpen={studyDecoyOpen}
+        todayYmd={todayYmd}
+        notes={workspace?.subjectNotes ?? []}
+        tests={mergedTests}
+        onClose={() => setStudyDecoyOpen(false)}
       />
     </div>
   );

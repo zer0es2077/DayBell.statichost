@@ -20,6 +20,7 @@ import {
   Megaphone,
   Mic,
   PackageMinus,
+  PenLine,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -38,6 +39,7 @@ import type {
   ExtractedPackingItem,
   FeedViewMode,
   FocusLaunchContext,
+  GradeEntry,
   HomeworkItem,
   LessonSlot,
   LibrusSyncDiffSummary,
@@ -45,6 +47,7 @@ import type {
   MessageConvertDraft,
   OneOffTask,
   OptionalDecision,
+  OralTrackerRecord,
   ScheduleExemption,
   SchoolMessage,
   SchoolProject,
@@ -52,6 +55,7 @@ import type {
   SmartRule,
   StudyPlan,
   SubjectKit,
+  SubjectNote,
   UserSettings,
 } from '../types';
 import { tr } from '../utils/i18n';
@@ -79,6 +83,7 @@ import {
   buildMomentShortsStream,
   type MomentShortCard,
 } from '../utils/shortsBuilder';
+import { findNoteForLesson } from './LessonNoteDrawer';
 import { LiveBellBar } from './LiveBellBar';
 import { MorningBriefingCard } from './MorningBriefingCard';
 
@@ -239,6 +244,11 @@ interface MomentShortsPageProps {
   onToggleProjectMilestone?: (projectId: string, milestoneId: string) => void;
   onLaunchFocus?: (ctx: FocusLaunchContext) => void;
   luckyNumber?: LuckyNumberInfo | null;
+  subjectNotes?: SubjectNote[];
+  grades?: GradeEntry[];
+  oralTrackers?: Record<string, OralTrackerRecord>;
+  onOpenLessonNote?: (lesson: LessonSlot) => void;
+  onOpenOralRadar?: () => void;
 }
 
 export function MomentShortsPage({
@@ -296,6 +306,11 @@ export function MomentShortsPage({
   onToggleProjectMilestone,
   onLaunchFocus,
   luckyNumber,
+  subjectNotes = [],
+  grades = [],
+  oralTrackers = {},
+  onOpenLessonNote,
+  onOpenOralRadar,
 }: MomentShortsPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const viewMode: FeedViewMode = settings.feedViewMode === 'focus' ? 'focus' : 'plan';
@@ -574,10 +589,26 @@ export function MomentShortsPage({
         !card.completed &&
         (card.kind === 'test-study' || card.kind === 'homework' || card.kind === 'urgent-oneoff'),
     );
+    const matchedLesson: LessonSlot | null = (() => {
+      if (card.kind !== 'lesson' || !onOpenLessonNote) return null;
+      const rawId = card.id.replace(/^feed-lesson-/, '');
+      const found =
+        timetable.find((l) => l.id === rawId) ||
+        timetable.find(
+          (l) => l.subject === card.title && l.startTime === card.timeLabel,
+        );
+      if (!found) return null;
+      return { ...found, date: selectedDate };
+    })();
+    const existingLessonNote = matchedLesson
+      ? findNoteForLesson(subjectNotes, matchedLesson)
+      : undefined;
+
     const hasActions =
       Boolean(card.testItem) ||
       (card.kind === 'homework' && card.toggleType === 'homework') ||
       Boolean(card.derivedTask) ||
+      Boolean(matchedLesson) ||
       canSkipOptional ||
       canLaunchFocus;
 
@@ -585,6 +616,23 @@ export function MomentShortsPage({
 
     return (
       <div className="flex flex-wrap items-center gap-2 pt-2">
+        {matchedLesson && onOpenLessonNote && (
+          <button
+            type="button"
+            onClick={() => onOpenLessonNote(matchedLesson)}
+            className={`inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              existingLessonNote
+                ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/70 hover:bg-blue-100 dark:hover:bg-blue-950/70'
+                : 'text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 border-transparent hover:bg-slate-200/80 dark:hover:bg-zinc-700'
+            }`}
+          >
+            <PenLine className="h-3.5 w-3.5" />
+            {existingLessonNote
+              ? tr(lang, 'Otwórz notatkę', 'Open Note')
+              : tr(lang, 'Notatka z lekcji', 'Lesson Note')}
+          </button>
+        )}
+
         {canLaunchFocus && (
           <button
             type="button"
@@ -902,6 +950,8 @@ export function MomentShortsPage({
             todayYmd={todayYmd}
             timetable={timetable}
             exemptions={exemptions}
+            subjectNotes={subjectNotes}
+            onOpenLessonNote={onOpenLessonNote}
           />
         )}
       </div>
@@ -1036,6 +1086,9 @@ export function MomentShortsPage({
                 unpackedBagCount={Math.max(0, nextBagTotal - nextBagPacked)}
                 bagTotalCount={nextBagTotal}
                 onGoToBag={onGoToBag}
+                grades={grades}
+                oralTrackers={oralTrackers}
+                onOpenOralRadar={onOpenOralRadar}
               />
 
               {/* Collapsible School Notices Banner for Selected Day (only when active announcements match) */}

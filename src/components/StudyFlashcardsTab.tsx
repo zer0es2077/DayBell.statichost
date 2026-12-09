@@ -13,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AppLanguage,
@@ -22,6 +23,7 @@ import type {
   SchoolTest,
   SharedPackPayload,
   Sm2Rating,
+  SubjectNote,
 } from '../types';
 import { tr } from '../utils/i18n';
 import {
@@ -35,8 +37,9 @@ import {
   evaluateTypedAnswer,
   type QuizQuestion,
 } from '../utils/studentOsEngines';
+import { LightningCramPanel } from './LightningCramPanel';
 
-type FlashcardWorkspaceMode = 'sm2' | 'quiz' | 'mistakes';
+type FlashcardWorkspaceMode = 'sm2' | 'cram' | 'quiz' | 'mistakes';
 type QuizFormat = 'mc' | 'typed' | 'blurting';
 
 interface StudyFlashcardsTabProps {
@@ -45,6 +48,7 @@ interface StudyFlashcardsTabProps {
   decks: FlashcardDeck[];
   tests: SchoolTest[];
   subjects: string[];
+  notes?: SubjectNote[];
   mistakeLogs: MistakeLogEntry[];
   onSaveDecks: (decks: FlashcardDeck[]) => void;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
@@ -57,6 +61,7 @@ export function StudyFlashcardsTab({
   decks,
   tests,
   subjects,
+  notes = [],
   mistakeLogs,
   onSaveDecks,
   onSaveMistakeLogs,
@@ -564,19 +569,19 @@ export function StudyFlashcardsTab({
 
   return (
     <div className="space-y-5">
-      {/* 3-Mode Workspace Switcher: SM-2 Flashcards | Practice Quiz | Mistake Log */}
+      {/* 4-Mode Workspace Switcher: SM-2 Flashcards | Lightning Cram | Practice Quiz | Mistake Log */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label={tr(lang, 'Tryby powtórek', 'Recall modes')}
-          className="inline-grid grid-cols-3 gap-1 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-1"
+          className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-1 overflow-x-auto no-scrollbar max-w-full"
         >
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'sm2'}
             onClick={() => setMode('sm2')}
-            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               mode === 'sm2'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -588,9 +593,23 @@ export function StudyFlashcardsTab({
           <button
             type="button"
             role="tab"
+            aria-selected={mode === 'cram'}
+            onClick={() => setMode('cram')}
+            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              mode === 'cram'
+                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>{tr(lang, 'Lightning Cram', 'Lightning Cram')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={mode === 'quiz'}
             onClick={() => setMode('quiz')}
-            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               mode === 'quiz'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -604,7 +623,7 @@ export function StudyFlashcardsTab({
             role="tab"
             aria-selected={mode === 'mistakes'}
             onClick={() => setMode('mistakes')}
-            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               mode === 'mistakes'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
                 : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -618,6 +637,19 @@ export function StudyFlashcardsTab({
           </button>
         </div>
       </div>
+
+      {/* MODE: LIGHTNING CRAM */}
+      {mode === 'cram' && (
+        <LightningCramPanel
+          lang={lang}
+          todayYmd={todayYmd}
+          decks={decks}
+          tests={tests}
+          notes={notes}
+          mistakeLogs={mistakeLogs}
+          onSaveMistakeLogs={onSaveMistakeLogs}
+        />
+      )}
 
       {/* MODE 1: SM-2 FLASHCARDS */}
       {mode === 'sm2' && (

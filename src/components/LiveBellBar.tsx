@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bell, Clock, MapPin } from 'lucide-react';
-import type { AppLanguage, LessonSlot, ScheduleExemption } from '../types';
+import { Bell, Clock, FileText, MapPin } from 'lucide-react';
+import type { AppLanguage, LessonSlot, ScheduleExemption, SubjectNote } from '../types';
 import { tr } from '../utils/i18n';
 import { getDaySchedule } from '../utils/smartEngine';
+import { findNoteForLesson } from './LessonNoteDrawer';
 
 interface LiveBellBarProps {
   lang: AppLanguage;
   todayYmd: string;
   timetable: LessonSlot[];
   exemptions: ScheduleExemption[];
+  subjectNotes?: SubjectNote[];
+  onOpenLessonNote?: (lesson: LessonSlot) => void;
 }
 
 function toSecondsOfDay(hhmm: string): number {
@@ -34,6 +37,8 @@ export function LiveBellBar({
   todayYmd,
   timetable,
   exemptions,
+  subjectNotes = [],
+  onOpenLessonNote,
 }: LiveBellBarProps) {
   const [nowSec, setNowSec] = useState<number>(() => {
     const d = new Date();
@@ -70,6 +75,7 @@ export function LiveBellBar({
   if (nowSec < firstStart) {
     const first = activeLessons[0];
     const remaining = firstStart - nowSec;
+    const hasNote = Boolean(findNoteForLesson(subjectNotes, first));
     return (
       <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -87,9 +93,21 @@ export function LiveBellBar({
             )}
           </div>
         </div>
-        <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums font-bold text-sky-700 dark:text-sky-400">
-          <Clock className="w-3.5 h-3.5" />
-          <span>{tr(lang, 'Za', 'In')} {formatCountdown(remaining)}</span>
+        <div className="flex items-center gap-2.5">
+          {onOpenLessonNote && (
+            <button
+              type="button"
+              onClick={() => onOpenLessonNote(first)}
+              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              {hasNote ? tr(lang, 'Notatka', 'Open Note') : tr(lang, 'Notatka z lekcji', 'Lesson Note')}
+            </button>
+          )}
+          <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums font-bold text-sky-700 dark:text-sky-400">
+            <Clock className="w-3.5 h-3.5" />
+            <span>{tr(lang, 'Za', 'In')} {formatCountdown(remaining)}</span>
+          </div>
         </div>
       </div>
     );
@@ -106,6 +124,7 @@ export function LiveBellBar({
     const endSec = toSecondsOfDay(current.endTime);
     const remaining = endSec - nowSec;
     const progress = Math.min(100, Math.max(0, ((nowSec - startSec) / Math.max(1, endSec - startSec)) * 100));
+    const hasNote = Boolean(findNoteForLesson(subjectNotes, current));
 
     return (
       <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-4 py-3 space-y-2">
@@ -124,8 +143,20 @@ export function LiveBellBar({
               </span>
             )}
           </div>
-          <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-zinc-50 shrink-0">
-            {formatCountdown(remaining)} {tr(lang, 'do dzwonka', 'left')}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {onOpenLessonNote && (
+              <button
+                type="button"
+                onClick={() => onOpenLessonNote(current)}
+                className="min-h-[34px] px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                {hasNote ? tr(lang, 'Notatka (zapisana)', 'Lesson Note') : tr(lang, 'Notuj lekcję', 'Take Note')}
+              </button>
+            )}
+            <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-zinc-50">
+              {formatCountdown(remaining)} {tr(lang, 'do dzwonka', 'left')}
+            </div>
           </div>
         </div>
 
@@ -170,8 +201,20 @@ export function LiveBellBar({
           </span>
         )}
       </div>
-      <div className="text-xs font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-        {tr(lang, 'Dzwonek za', 'Bell in')} {formatCountdown(remaining)}
+      <div className="flex items-center gap-2.5 shrink-0">
+        {onOpenLessonNote && (
+          <button
+            type="button"
+            onClick={() => onOpenLessonNote(nextLesson)}
+            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            {tr(lang, 'Notatka', 'Lesson Note')}
+          </button>
+        )}
+        <div className="text-xs font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+          {tr(lang, 'Dzwonek za', 'Bell in')} {formatCountdown(remaining)}
+        </div>
       </div>
     </div>
   );

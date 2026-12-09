@@ -6,6 +6,7 @@ import {
   CheckSquare,
   ClipboardCopy,
   FileText,
+  Layers,
   Pin,
   Play,
   Plus,
@@ -26,6 +27,7 @@ import type {
 } from '../types';
 import { BUILTIN_CKE_FORMULAS } from '../data/polishStudyPresets';
 import { tr } from '../utils/i18n';
+import { extractFlashcardsFromNoteContent } from '../utils/oralRadarEngine';
 import { formatShortDate } from '../utils/packingEngine';
 import { WhiteboardPhotoStrip } from './WhiteboardPhotoStrip';
 
@@ -46,6 +48,12 @@ interface StudyNotebooksTabProps {
   onSaveBookmarkedFormulas: (ids: string[]) => void;
   onLaunchFocus: (ctx: FocusLaunchContext) => void;
   onSharePack: (payload: SharedPackPayload) => void;
+  onCreateFlashcardsFromNote?: (
+    subject: string,
+    title: string,
+    pairs: Array<{ front: string; back: string }>,
+    linkedTestId?: string,
+  ) => void;
 }
 
 const FORMULA_SUBJECTS = [
@@ -152,21 +160,26 @@ export function StudyNotebooksTab({
   onSaveBookmarkedFormulas,
   onLaunchFocus,
   onSharePack,
+  onCreateFlashcardsFromNote,
 }: StudyNotebooksTabProps) {
   const [section, setSection] = useState<NotebookSection>('notes');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Notes state
+  const [noteKindFilter, setNoteKindFilter] = useState<'all' | 'lesson' | 'subject'>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('ALL');
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(notes[0]?.id ?? null);
   const [previewMode, setPreviewMode] = useState(false);
   const [showNoteComposer, setShowNoteComposer] = useState(false);
+  const [newNoteKind, setNewNoteKind] = useState<'lesson' | 'subject'>('lesson');
+  const [newNoteLessonDate, setNewNoteLessonDate] = useState(todayYmd);
   const [newNoteSubject, setNewNoteSubject] = useState(subjects[0] ?? 'Matematyka');
   const [newNoteTitle, setNewNoteTitle] = useState('');
   const [newNoteContent, setNewNoteContent] = useState('');
   const [newNoteTestId, setNewNoteTestId] = useState('');
   const [noteFormError, setNoteFormError] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [madeCardsNotice, setMadeCardsNotice] = useState<number | null>(null);
 
   // Syllabus state
   const [selectedSyllabusTarget, setSelectedSyllabusTarget] = useState<string>(
@@ -204,27 +217,46 @@ export function StudyNotebooksTab({
     [tests],
   );
 
+  const lessonNotesCount = useMemo(
+    () => notes.filter((n) => n.noteKind === 'lesson').length,
+    [notes],
+  );
+
   // Filtered notes
   const filteredNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...notes]
+      .filter((n) => {
+        if (noteKindFilter === 'lesson') return n.noteKind === 'lesson';
+        if (noteKindFilter === 'subject') return n.noteKind !== 'lesson';
+        return true;
+      })
       .filter((n) => (subjectFilter === 'ALL' ? true : n.subject === subjectFilter))
       .filter((n) =>
         !q
           ? true
           : n.title.toLowerCase().includes(q) ||
             n.content.toLowerCase().includes(q) ||
-            n.subject.toLowerCase().includes(q),
+            n.subject.toLowerCase().includes(q) ||
+            (n.lessonDate || '').includes(q),
       )
       .sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        const aDate = a.lessonDate || a.updatedAt.slice(0, 10);
+        const bDate = b.lessonDate || b.updatedAt.slice(0, 10);
+        if (aDate !== bDate) return bDate.localeCompare(aDate);
         return b.updatedAt.localeCompare(a.updatedAt);
       });
-  }, [notes, subjectFilter, searchQuery]);
+  }, [notes, noteKindFilter, subjectFilter, searchQuery]);
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === selectedNoteId) ?? filteredNotes[0] ?? null,
     [notes, selectedNoteId, filteredNotes],
+  );
+
+  const activeNoteExtractedCards = useMemo(
+    () => (activeNote ? extractFlashcardsFromNoteContent(activeNote.content) : []),
+    [activeNote],
   );
 
   const handleCreateNote = (e: FormEvent) => {
@@ -249,6 +281,8 @@ export function StudyNotebooksTab({
         ),
       pinned: false,
       linkedTestId: newNoteTestId || undefined,
+      noteKind: newNoteKind,
+      lessonDate: newNoteKind === 'lesson' ? newNoteLessonDate || todayYmd : undefined,
       updatedAt: new Date().toISOString(),
     };
     onSaveNotes([created, ...notes]);
@@ -303,6 +337,20 @@ export function StudyNotebooksTab({
 
   const handleShareActiveNote = () => {
     if (!activeNote) return;
+    if (activeNote.noteKind === 'lesson') {
+      onSharePack({
+        v: 1,
+        kind: 'lesson-note',
+        subject: activeNote.subject,
+        title: activeNote.title,
+        lessonDate: activeNote.lessonDate || todayYmd,
+        lessonNumber: activeNote.lessonNumber,
+        teacher: activeNote.teacher,
+        room: activeNote.room,
+        content: activeNote.content.trim() || activeNote.title,
+      });
+      return;
+    }
     const lines = activeNote.content
       .split('\n')
       .map((l) => l.trim().slice(0, 280))
@@ -543,7 +591,7 @@ export function StudyNotebooksTab({
           <div className="lg:col-span-4 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-50">
-                {tr(lang, 'Zeszyty przedmiotowe', 'Subject Notebooks')}
+                {tr(lang, 'Notatki z lekcji i zeszyty', 'Lesson & Subject Notes')}
               </h2>
               <button
                 type="button"
@@ -551,7 +599,44 @@ export function StudyNotebooksTab({
                 className="min-h-[36px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{tr(lang, 'Nowa notatka', 'New note')}</span>
+                <span>{tr(lang, 'Nowa', 'New')}</span>
+              </button>
+            </div>
+
+            {/* Lesson vs Subject segmented filter */}
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setNoteKindFilter('all')}
+                className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  noteKindFilter === 'all'
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                {tr(lang, 'Wszystkie', 'All')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNoteKindFilter('lesson')}
+                className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  noteKindFilter === 'lesson'
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                {tr(lang, `Z lekcji (${lessonNotesCount})`, `Lessons (${lessonNotesCount})`)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNoteKindFilter('subject')}
+                className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  noteKindFilter === 'subject'
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                {tr(lang, 'Zeszyt', 'Subject')}
               </button>
             </div>
 
@@ -588,15 +673,49 @@ export function StudyNotebooksTab({
                 onSubmit={handleCreateNote}
                 className="pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-2.5"
               >
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setNewNoteKind('lesson')}
+                    className={`min-h-[36px] rounded-lg border text-xs font-semibold transition-colors ${
+                      newNoteKind === 'lesson'
+                        ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    {tr(lang, 'Notatka z lekcji', 'Lesson note')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewNoteKind('subject')}
+                    className={`min-h-[36px] rounded-lg border text-xs font-semibold transition-colors ${
+                      newNoteKind === 'subject'
+                        ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    {tr(lang, 'Notatka przedmiotowa', 'Subject note')}
+                  </button>
+                </div>
                 <div className="grid grid-cols-1 gap-2">
-                  <input
-                    type="text"
-                    list="notebook-subject-options"
-                    value={newNoteSubject}
-                    onChange={(e) => setNewNoteSubject(e.target.value)}
-                    placeholder={tr(lang, 'Przedmiot (np. Historia)', 'Subject (e.g. History)')}
-                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-sm text-slate-900 dark:text-zinc-100"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      list="notebook-subject-options"
+                      value={newNoteSubject}
+                      onChange={(e) => setNewNoteSubject(e.target.value)}
+                      placeholder={tr(lang, 'Przedmiot (np. Historia)', 'Subject (e.g. History)')}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-sm text-slate-900 dark:text-zinc-100"
+                    />
+                    {newNoteKind === 'lesson' && (
+                      <input
+                        type="date"
+                        value={newNoteLessonDate}
+                        onChange={(e) => setNewNoteLessonDate(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs font-mono tabular-nums text-slate-900 dark:text-zinc-100"
+                      />
+                    )}
+                  </div>
                   <datalist id="notebook-subject-options">
                     {allSubjects.map((s) => (
                       <option key={s} value={s} />
@@ -606,7 +725,11 @@ export function StudyNotebooksTab({
                     type="text"
                     value={newNoteTitle}
                     onChange={(e) => setNewNoteTitle(e.target.value)}
-                    placeholder={tr(lang, 'Tytuł notatki (np. II Wojna Światowa)', 'Note title')}
+                    placeholder={
+                      newNoteKind === 'lesson'
+                        ? tr(lang, 'Temat lekcji (np. Funkcja kwadratowa)', 'Lesson topic')
+                        : tr(lang, 'Tytuł notatki (np. II Wojna Światowa)', 'Note title')
+                    }
                     className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-sm text-slate-900 dark:text-zinc-100"
                   />
                   <select
@@ -693,9 +816,18 @@ export function StudyNotebooksTab({
                       </div>
                       <div className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5">
                         <span className="truncate">{note.subject}</span>
+                        {note.noteKind === 'lesson' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-sky-700 dark:text-sky-400 font-medium shrink-0">
+                              {tr(lang, 'Lekcja', 'Lesson')}
+                              {note.lessonNumber ? ` ${note.lessonNumber}` : ''}
+                            </span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums shrink-0">
-                          {formatShortDate(note.updatedAt.slice(0, 10), lang)}
+                          {formatShortDate(note.lessonDate || note.updatedAt.slice(0, 10), lang)}
                         </span>
                       </div>
                     </button>
@@ -743,6 +875,28 @@ export function StudyNotebooksTab({
                     />
                     <div className="text-xs text-slate-500 dark:text-zinc-400 flex flex-wrap items-center gap-1.5">
                       <span>{activeNote.subject}</span>
+                      {activeNote.noteKind === 'lesson' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-sky-700 dark:text-sky-400 font-medium">
+                            {tr(lang, 'Notatka z lekcji', 'Lesson note')}
+                            {activeNote.lessonDate
+                              ? ` · ${formatShortDate(activeNote.lessonDate, lang)}`
+                              : ''}
+                            {activeNote.lessonNumber
+                              ? ` · ${tr(lang, `lekcja ${activeNote.lessonNumber}`, `period ${activeNote.lessonNumber}`)}`
+                              : ''}
+                          </span>
+                        </>
+                      )}
+                      {activeNote.room && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {tr(lang, 's.', 'rm')} {activeNote.room}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
                         {activeNote.content.trim().split(/\s+/).filter(Boolean).length}{' '}
@@ -771,6 +925,33 @@ export function StudyNotebooksTab({
                     >
                       <Pin className="w-3.5 h-3.5" />
                     </button>
+                    {onCreateFlashcardsFromNote && activeNoteExtractedCards.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCreateFlashcardsFromNote(
+                            activeNote.subject,
+                            activeNote.title,
+                            activeNoteExtractedCards,
+                            activeNote.linkedTestId,
+                          );
+                          setMadeCardsNotice(activeNoteExtractedCards.length);
+                          window.setTimeout(() => setMadeCardsNotice(null), 2600);
+                        }}
+                        className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                        <span>
+                          {madeCardsNotice !== null
+                            ? tr(lang, `Dodano ${madeCardsNotice}`, `Added ${madeCardsNotice}`)
+                            : tr(
+                                lang,
+                                `Fiszki (${activeNoteExtractedCards.length})`,
+                                `Cards (${activeNoteExtractedCards.length})`,
+                              )}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleCopyAiStudyPrompt}
@@ -793,7 +974,7 @@ export function StudyNotebooksTab({
                       className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Share2 className="w-3.5 h-3.5" />
-                      <span>{tr(lang, 'Udostępnij', 'Share')}</span>
+                      <span>{tr(lang, 'Udostępnij QR', 'Share QR')}</span>
                     </button>
                     <button
                       type="button"

@@ -15,10 +15,13 @@ import type {
   AppLanguage,
   DailyHabit,
   FocusSessionLog,
+  GradeEntry,
   HabitCategory,
   HomeworkItem,
   LessonSlot,
+  LuckyNumberInfo,
   OneOffTask,
+  OralTrackerRecord,
   PersonalTimeBlock,
   SchoolTest,
   WeeklyReviewEntry,
@@ -33,11 +36,13 @@ import {
   type WorkloadRadarDay,
 } from '../utils/studyEngines';
 import { ExamRevisionSchedulerCard } from './ExamRevisionSchedulerCard';
+import { OralRadarCard } from './OralRadarCard';
 
 interface StudyRadarTabProps {
   lang: AppLanguage;
   todayYmd: string;
   weekStartYmd: string;
+  subjects?: string[];
   timetable: LessonSlot[];
   personalBlocks?: PersonalTimeBlock[];
   tests: SchoolTest[];
@@ -46,6 +51,11 @@ interface StudyRadarTabProps {
   focusLogs: FocusSessionLog[];
   weeklyReviews: WeeklyReviewEntry[];
   habits: DailyHabit[];
+  grades?: GradeEntry[];
+  oralTrackers?: Record<string, OralTrackerRecord>;
+  luckyNumber?: LuckyNumberInfo | null;
+  diaryNumber?: number;
+  onSaveOralTrackers?: (trackers: Record<string, OralTrackerRecord>) => void;
   onSaveHabits: (habits: DailyHabit[]) => void;
   onSaveWeeklyReview: (entry: WeeklyReviewEntry) => void;
   onApplyRevisionTasks?: (tasks: OneOffTask[]) => void;
@@ -69,6 +79,7 @@ export function StudyRadarTab({
   lang,
   todayYmd,
   weekStartYmd,
+  subjects = [],
   timetable,
   personalBlocks = [],
   tests,
@@ -77,6 +88,11 @@ export function StudyRadarTab({
   focusLogs,
   weeklyReviews,
   habits,
+  grades = [],
+  oralTrackers = {},
+  luckyNumber,
+  diaryNumber,
+  onSaveOralTrackers,
   onSaveHabits,
   onSaveWeeklyReview,
   onApplyRevisionTasks,
@@ -208,6 +224,21 @@ export function StudyRadarTab({
 
   return (
     <div className="space-y-5">
+      {/* Oral Questioning Radar & Semester NP Tracker */}
+      {onSaveOralTrackers && (
+        <OralRadarCard
+          lang={lang}
+          todayYmd={todayYmd}
+          subjects={subjects}
+          timetable={timetable}
+          grades={grades}
+          oralTrackers={oralTrackers}
+          luckyNumber={luckyNumber}
+          diaryNumber={diaryNumber}
+          onSaveOralTrackers={onSaveOralTrackers}
+        />
+      )}
+
       {/* Smart Auto Exam Study Scheduler */}
       {onApplyRevisionTasks && onClearRevisionTasks && (
         <ExamRevisionSchedulerCard

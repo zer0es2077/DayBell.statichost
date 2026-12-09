@@ -6,11 +6,21 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Mic,
+  ShieldCheck,
   Sparkles,
   Sunrise,
 } from 'lucide-react';
-import type { AppLanguage, LessonSlot, LuckyNumberInfo, ScheduleExemption } from '../types';
+import type {
+  AppLanguage,
+  GradeEntry,
+  LessonSlot,
+  LuckyNumberInfo,
+  OralTrackerRecord,
+  ScheduleExemption,
+} from '../types';
 import { tr } from '../utils/i18n';
+import { computeOralSubjectRisks } from '../utils/oralRadarEngine';
 
 interface MorningBriefingCardProps {
   lang: AppLanguage;
@@ -23,6 +33,9 @@ interface MorningBriefingCardProps {
   unpackedBagCount: number;
   bagTotalCount: number;
   onGoToBag: () => void;
+  grades?: GradeEntry[];
+  oralTrackers?: Record<string, OralTrackerRecord>;
+  onOpenOralRadar?: () => void;
 }
 
 function toMinutes(hhmm: string | undefined): number {
@@ -46,6 +59,9 @@ export function MorningBriefingCard({
   unpackedBagCount,
   bagTotalCount,
   onGoToBag,
+  grades = [],
+  oralTrackers = {},
+  onOpenOralRadar,
 }: MorningBriefingCardProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [showChangesDetail, setShowChangesDetail] = useState(false);
@@ -125,6 +141,29 @@ export function MorningBriefingCard({
       (luckyNumber.date === selectedDate || (selectedDate === todayYmd && luckyNumber.number > 0)),
   );
   const isMyLuckyDay = Boolean(showLucky && diaryNumber && luckyNumber?.number === diaryNumber);
+
+  const todayOralHighRisk = useMemo(() => {
+    if (summary.activeCount === 0) return [];
+    const activeSubjects = Array.from(
+      new Set(
+        timetable
+          .filter((l) => !l.isCancelled)
+          .map((l) => l.subject.trim())
+          .filter(Boolean),
+      ),
+    );
+    const risks = computeOralSubjectRisks({
+      subjects: activeSubjects,
+      todayYmd,
+      selectedDateYmd: selectedDate,
+      timetable,
+      grades,
+      oralTrackers,
+      luckyNumber,
+      diaryNumber,
+    });
+    return risks.filter((r) => r.hasClassToday && r.riskLevel === 'high').slice(0, 3);
+  }, [summary.activeCount, timetable, todayYmd, selectedDate, grades, oralTrackers, luckyNumber, diaryNumber]);
 
   // Only show Morning Briefing when there are lessons, schedule changes, or a lucky number to report
   if (summary.totalScheduled === 0 && !showLucky) {
@@ -338,6 +377,47 @@ export function MorningBriefingCard({
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Compact Oral Questioning / NP Radar Strip */}
+          {summary.activeCount > 0 && (isMyLuckyDay || todayOralHighRisk.length > 0) && (
+            <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {isMyLuckyDay ? (
+                <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {tr(
+                      lang,
+                      'Tarcza numerka aktywna — brak ryzyka niezapowiedzianej odpowiedzi.',
+                      'Lucky Number shield active — safe from surprise oral calls today.',
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 min-w-0">
+                  <Mic className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span className="truncate">
+                    <strong className="text-slate-900 dark:text-zinc-100">
+                      {tr(lang, 'Ryzyko pytania:', 'Oral risk:')}
+                    </strong>{' '}
+                    {todayOralHighRisk
+                      .map((r) => `${r.subject} (${r.npRemaining}/${r.npAllowance} NP)`)
+                      .join(' · ')}
+                  </span>
+                </div>
+              )}
+
+              {onOpenOralRadar && (
+                <button
+                  type="button"
+                  onClick={onOpenOralRadar}
+                  className="text-xs font-semibold text-sky-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>{tr(lang, 'Radar NP', 'NP Radar')}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
             </div>
           )}
         </div>

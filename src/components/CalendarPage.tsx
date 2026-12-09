@@ -9,13 +9,16 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardPaste,
   Clock,
   Download,
   FileText,
   FileWarning,
   Megaphone,
+  PenLine,
   Pencil,
   Plus,
+  QrCode,
   RotateCcw,
   Search,
   SkipForward,
@@ -29,6 +32,8 @@ import type {
   DayOfWeek,
   DerivedSmartTask,
   DigestAnalysis,
+  ExamSyllabusTopic,
+  FlashcardDeck,
   FocusLaunchContext,
   HomeworkItem,
   LessonSlot,
@@ -39,6 +44,8 @@ import type {
   SchoolMessage,
   SchoolProject,
   SchoolTest,
+  SharedPackPayload,
+  SubjectNote,
   UserSettings,
 } from '../types';
 import { getPolishSchoolMarkersForMonth } from '../data/polishStudyPresets';
@@ -64,6 +71,7 @@ import {
   normalizePolishText,
 } from '../utils/messageLinker';
 import { CalendarProjectsView } from './CalendarProjectsView';
+import { findNoteForLesson } from './LessonNoteDrawer';
 import { MessagesView } from './MessagesView';
 import { PersonalBlocksManager } from './PersonalBlocksManager';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
@@ -126,6 +134,12 @@ interface CalendarPageProps {
   onLaunchFocus?: (ctx: FocusLaunchContext) => void;
   teacherNotes?: Record<string, string>;
   onSaveTeacherNotes?: (notes: Record<string, string>) => void;
+  subjectNotes?: SubjectNote[];
+  examSyllabi?: ExamSyllabusTopic[];
+  flashcardDecks?: FlashcardDeck[];
+  onOpenLessonNote?: (lesson: LessonSlot) => void;
+  onSharePack?: (payload: SharedPackPayload) => void;
+  onOpenPasteDrop?: () => void;
 }
 
 const WEEKDAYS: DayOfWeek[] = [1, 2, 3, 4, 5];
@@ -207,6 +221,12 @@ export function CalendarPage({
   onLaunchFocus,
   teacherNotes = {},
   onSaveTeacherNotes,
+  subjectNotes = [],
+  examSyllabi = [],
+  flashcardDecks = [],
+  onOpenLessonNote,
+  onSharePack,
+  onOpenPasteDrop,
 }: CalendarPageProps) {
   const lang: AppLanguage = settings.language || 'pl';
   const [subView, setSubViewState] = useState<ScheduleSubView>(initialSubView ?? 'week');
@@ -580,6 +600,53 @@ export function CalendarPage({
               ))}
             </div>
 
+            {onSharePack && timetable.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const sorted = [...timetable].sort(
+                    (a, b) => a.dayOfWeek - b.dayOfWeek || a.lessonNumber - b.lessonNumber,
+                  );
+                  const monday = getMondayYmd(weekStartYmd || todayYmd);
+                  onSharePack({
+                    v: 1,
+                    kind: 'timetable-week',
+                    weekStart: monday,
+                    lessons: sorted.slice(0, 60).map((l) => ({
+                      d: l.date || addDaysYmd(monday, l.dayOfWeek - 1),
+                      dow: l.dayOfWeek,
+                      n: l.lessonNumber,
+                      s: l.startTime,
+                      e: l.endTime,
+                      sub: l.subject,
+                      r: l.room || undefined,
+                      t: l.teacher || undefined,
+                      c: l.isCancelled ? 1 : undefined,
+                      u: l.isSubstitution ? 1 : undefined,
+                      note: l.note || undefined,
+                    })),
+                  });
+                }}
+                title={tr(lang, 'Udostępnij plan tygodnia kodem QR / linkiem', 'Share weekly timetable via QR / link')}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>{tr(lang, 'Plan QR', 'Share QR')}</span>
+              </button>
+            )}
+
+            {onOpenPasteDrop && (
+              <button
+                type="button"
+                onClick={onOpenPasteDrop}
+                title={tr(lang, 'Wklej link pakietu od znajomego z klasy', 'Paste a classmate share link')}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{tr(lang, 'Wklej pakiet', 'Paste Drop')}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -876,6 +943,34 @@ export function CalendarPage({
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {onOpenLessonNote && (() => {
+                              const slotWithDate: LessonSlot = {
+                                ...lesson,
+                                date: selectedWeekdayDateYmd,
+                              };
+                              const hasNote = Boolean(findNoteForLesson(subjectNotes, slotWithDate));
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenLessonNote(slotWithDate)}
+                                  title={
+                                    hasNote
+                                      ? tr(lang, 'Otwórz notatkę z tej lekcji', 'Open note for this lesson')
+                                      : tr(lang, 'Dodaj notatkę z tej lekcji', 'Add lesson note')
+                                  }
+                                  className={`min-h-[36px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                                    hasNote
+                                      ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60'
+                                      : 'text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400'
+                                  }`}
+                                >
+                                  <PenLine className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">
+                                    {hasNote ? tr(lang, 'Notatka', 'Note') : tr(lang, 'Notuj', 'Note')}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => openEditLessonForm(lesson)}
@@ -1381,14 +1476,34 @@ export function CalendarPage({
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {selectedDaySchedule.activeLessons.map((l) => (
-                      <div key={l.id} className="py-2 flex items-center justify-between text-xs">
-                        <span className="font-medium text-slate-800 dark:text-zinc-200">{l.subject}</span>
-                        <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
-                          {l.startTime}–{l.endTime}
-                        </span>
-                      </div>
-                    ))}
+                    {selectedDaySchedule.activeLessons.map((l) => {
+                      const slotWithDate: LessonSlot = { ...l, date: selectedDate };
+                      const hasNote = Boolean(findNoteForLesson(subjectNotes, slotWithDate));
+                      return (
+                        <div key={l.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-medium text-slate-800 dark:text-zinc-200 truncate">{l.subject}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                              {l.startTime}–{l.endTime}
+                            </span>
+                            {onOpenLessonNote && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenLessonNote(slotWithDate)}
+                                className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                  hasNote
+                                    ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                                    : 'text-slate-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400'
+                                }`}
+                              >
+                                <PenLine className="h-3 w-3" />
+                                <span>{tr(lang, 'Notatka', 'Note')}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1511,6 +1626,61 @@ export function CalendarPage({
                               <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                               <span>{noteCount > 0 ? noteCount : tr(lang, 'Notatki', 'Notes')}</span>
                             </button>
+                            {onSharePack && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const linkedSyllabus = examSyllabi
+                                    .filter((s) => s.linkedTestId === t.id)
+                                    .map((s) => s.title.trim())
+                                    .filter(Boolean);
+                                  const linkedDeck =
+                                    flashcardDecks.find((d) => d.linkedTestId === t.id) ||
+                                    flashcardDecks.find(
+                                      (d) =>
+                                        d.subject.trim().toLowerCase() ===
+                                        t.subject.trim().toLowerCase(),
+                                    );
+                                  const notesArr = (t.sharedNotes ?? [])
+                                    .map((n) => n.text.trim())
+                                    .filter(Boolean);
+                                  if (notesArr.length === 0 && t.description?.trim()) {
+                                    notesArr.push(t.description.trim());
+                                  }
+                                  onSharePack({
+                                    v: 1,
+                                    kind: 'exam-bundle',
+                                    subject: t.subject,
+                                    title: t.title,
+                                    date: t.date,
+                                    category: t.category,
+                                    description: t.description || undefined,
+                                    notes: notesArr.slice(0, 20),
+                                    syllabus:
+                                      linkedSyllabus.length > 0
+                                        ? linkedSyllabus.slice(0, 30)
+                                        : undefined,
+                                    cards:
+                                      linkedDeck && linkedDeck.cards.length > 0
+                                        ? linkedDeck.cards
+                                            .slice(0, 30)
+                                            .map((c) => ({ f: c.front, b: c.back }))
+                                        : undefined,
+                                  });
+                                }}
+                                title={tr(
+                                  lang,
+                                  'Udostępnij pakiet sprawdzianu (notatki + zagadnienia + fiszki) przez QR',
+                                  'Share exam bundle (notes + syllabus + flashcards) via QR',
+                                )}
+                                className="inline-flex items-center gap-1 px-2.5 min-h-[36px] text-xs font-medium text-slate-700 dark:text-zinc-200 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-lg whitespace-nowrap"
+                              >
+                                <QrCode className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
+                                <span className="hidden sm:inline">
+                                  {tr(lang, 'Pakiet QR', 'QR')}
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onDeleteTest(t.id)}

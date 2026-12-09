@@ -18,8 +18,20 @@ import {
 } from 'lucide-react';
 import type { AppLanguage, StealthArcadeSettings } from '../types';
 import { tr } from '../utils/i18n';
+import {
+  GameConnect4,
+  GameFlappyBell,
+  GameSolitaire,
+} from './StealthArcadeWave2Games';
 
-type ArcadeGameId = '2048' | 'snake' | 'minesweeper' | 'blocks';
+type ArcadeGameId =
+  | '2048'
+  | 'snake'
+  | 'minesweeper'
+  | 'blocks'
+  | 'connect4'
+  | 'flappy'
+  | 'solitaire';
 type GameStatus = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER' | 'VICTORY';
 
 interface HighScores {
@@ -27,6 +39,9 @@ interface HighScores {
   snake: number;
   blocks: number;
   minesweeperBestSec: number | null;
+  connect4Wins?: number;
+  flappyBest?: number;
+  solitaireWins?: number;
 }
 
 const SCORES_KEY = 'daybell_arcade_scores_v1';
@@ -1514,6 +1529,32 @@ export function StealthArcadeOverlay({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() =>
+              onUpdateSettings({
+                hideTargetPage: settings.hideTargetPage === 'decoy' ? 2 : 'decoy',
+              })
+            }
+            title={tr(
+              lang,
+              'Po wciśnięciu Esc otwórz realistyczną kartę z notatkami z lekcji',
+              'Snap to a realistic Lesson Notes decoy sheet when Boss Key is pressed',
+            )}
+            className={`min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
+              settings.hideTargetPage === 'decoy'
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">
+              {settings.hideTargetPage === 'decoy'
+                ? tr(lang, 'Decoy: Notatki', 'Decoy: Notes')
+                : tr(lang, 'Decoy: Plan', 'Decoy: App')}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => onUpdateSettings({ disguiseMode: !settings.disguiseMode })}
             title={tr(lang, 'Tryb kamuflażu (czarno-biały)', 'Monochrome disguise skin')}
             className={`min-h-[36px] px-2.5 inline-flex items-center gap-1.5 text-xs font-semibold rounded-xl border transition-colors whitespace-nowrap ${
@@ -1549,13 +1590,16 @@ export function StealthArcadeOverlay({
 
       {/* Game Picker Tabs */}
       <div className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 px-4 py-2">
-        <div className="max-w-xl mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="max-w-3xl mx-auto flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
               { id: '2048', label: '2048' },
               { id: 'snake', label: 'Snake' },
               { id: 'minesweeper', label: tr(lang, 'Saper', 'Minesweeper') },
               { id: 'blocks', label: 'Block Drop' },
+              { id: 'connect4', label: tr(lang, '4 w rzędzie', 'Connect 4') },
+              { id: 'flappy', label: 'Flappy Bell' },
+              { id: 'solitaire', label: tr(lang, 'Pasjans', 'Solitaire') },
             ] as const
           ).map((g) => (
             <button
@@ -1616,6 +1660,33 @@ export function StealthArcadeOverlay({
             onNewBest={(v) => updateScore({ blocks: v })}
           />
         </div>
+        {isOpen && activeGame === 'connect4' && (
+          <GameConnect4
+            lang={lang}
+            disguiseMode={settings.disguiseMode}
+            soundEnabled={settings.soundEnabled}
+            onPlayBeep={(freq, ms) => playQuietTone(settings.soundEnabled, freq, ms)}
+            onReportBest={(_k, v) => updateScore({ connect4Wins: v })}
+          />
+        )}
+        {isOpen && activeGame === 'flappy' && (
+          <GameFlappyBell
+            lang={lang}
+            disguiseMode={settings.disguiseMode}
+            soundEnabled={settings.soundEnabled}
+            onPlayBeep={(freq, ms) => playQuietTone(settings.soundEnabled, freq, ms)}
+            onReportBest={(_k, v) => updateScore({ flappyBest: v })}
+          />
+        )}
+        {isOpen && activeGame === 'solitaire' && (
+          <GameSolitaire
+            lang={lang}
+            disguiseMode={settings.disguiseMode}
+            soundEnabled={settings.soundEnabled}
+            onPlayBeep={(freq, ms) => playQuietTone(settings.soundEnabled, freq, ms)}
+            onReportBest={(_k, v) => updateScore({ solitaireWins: v })}
+          />
+        )}
       </div>
     </div>
   );

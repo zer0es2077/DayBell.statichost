@@ -603,11 +603,19 @@ export function SettingsPage({
                   value={String(stealth.hideTargetPage)}
                   onChange={(e) =>
                     updateStealth({
-                      hideTargetPage: e.target.value === '2' ? 2 : 0,
+                      hideTargetPage:
+                        e.target.value === 'decoy'
+                          ? 'decoy'
+                          : e.target.value === '2'
+                            ? 2
+                            : 0,
                     })
                   }
                   className="w-full min-h-[40px] px-3 text-xs font-semibold bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
                 >
+                  <option value="decoy">
+                    {tr(lang, 'Notatki i wzory (Ekran Decoy)', 'Study Notes & Formulas (Decoy Sheet)')}
+                  </option>
                   <option value="0">{tr(lang, 'Dziś (Plan dnia)', 'Today (Daily Plan)')}</option>
                   <option value="2">{tr(lang, 'Nauka (Notatnik i Fokus)', 'Study Hub (Notes & Focus)')}</option>
                 </select>

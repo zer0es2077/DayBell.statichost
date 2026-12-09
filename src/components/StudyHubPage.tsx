@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import {
   Award,
   BookOpen,
+  ClipboardPaste,
   Flame,
   GraduationCap,
   Layers,
@@ -19,9 +20,11 @@ import type {
   GradeEntry,
   HomeworkItem,
   LessonSlot,
+  LuckyNumberInfo,
   MajorExamProfile,
   MistakeLogEntry,
   OneOffTask,
+  OralTrackerRecord,
   PersonalTimeBlock,
   PolishVoivodeship,
   SchoolTest,
@@ -96,6 +99,17 @@ interface StudyHubPageProps {
   personalBlocks?: PersonalTimeBlock[];
   onApplyRevisionTasks?: (tasks: OneOffTask[]) => void;
   onClearRevisionTasks?: () => void;
+  oralTrackers?: Record<string, OralTrackerRecord>;
+  luckyNumber?: LuckyNumberInfo | null;
+  diaryNumber?: number;
+  onSaveOralTrackers?: (trackers: Record<string, OralTrackerRecord>) => void;
+  onCreateFlashcardsFromNote?: (
+    subject: string,
+    title: string,
+    pairs: Array<{ front: string; back: string }>,
+    linkedTestId?: string,
+  ) => void;
+  onOpenPasteDrop?: () => void;
 }
 
 export function StudyHubPage({
@@ -146,6 +160,12 @@ export function StudyHubPage({
   personalBlocks,
   onApplyRevisionTasks,
   onClearRevisionTasks,
+  oralTrackers,
+  luckyNumber,
+  diaryNumber,
+  onSaveOralTrackers,
+  onCreateFlashcardsFromNote,
+  onOpenPasteDrop,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -168,17 +188,29 @@ export function StudyHubPage({
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-28 sm:pb-12 space-y-5">
       {/* Header + Scrollable 6-Tab Study Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-50">
-            {tr(lang, 'Nauka i postępy', 'Study & Progress')}
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-zinc-400">
-            {tr(
-              lang,
-              'Skupienie, fiszki z quizem i zeszytem błędów, notatnik, wzory CKE, Matura/E8, oceny i nawyki',
-              'Focus timer, flashcards & quizzes, notebooks & CKE formulas, Matura/E8, grades, and daily habits',
-            )}
-          </p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Nauka i postępy', 'Study & Progress')}
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              {tr(
+                lang,
+                'Skupienie, fiszki z quizem błyskawicznym, notatki z lekcji, wzory CKE, oceny i radar NP',
+                'Focus timer, flashcards & lightning cram, lesson notes, CKE formulas, grades, and NP radar',
+              )}
+            </p>
+          </div>
+          {onOpenPasteDrop && (
+            <button
+              type="button"
+              onClick={onOpenPasteDrop}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'Wklej pakiet', 'Paste Drop')}</span>
+            </button>
+          )}
         </div>
 
         <div
@@ -235,6 +267,7 @@ export function StudyHubPage({
           tests={tests}
           subjects={uniqueSubjects}
           mistakeLogs={mistakeLogs}
+          notes={subjectNotes}
           onSaveDecks={onSaveDecks}
           onSaveMistakeLogs={onSaveMistakeLogs}
           onSharePack={onSharePack}
@@ -257,6 +290,7 @@ export function StudyHubPage({
           onSaveBookmarkedFormulas={onSaveBookmarkedFormulas}
           onLaunchFocus={onLaunchFocus}
           onSharePack={onSharePack}
+          onCreateFlashcardsFromNote={onCreateFlashcardsFromNote}
         />
       )}
 
@@ -300,6 +334,12 @@ export function StudyHubPage({
           focusLogs={focusLogs}
           weeklyReviews={weeklyReviews}
           habits={habits}
+          subjects={uniqueSubjects}
+          grades={grades}
+          oralTrackers={oralTrackers}
+          luckyNumber={luckyNumber}
+          diaryNumber={diaryNumber}
+          onSaveOralTrackers={onSaveOralTrackers}
           onSaveHabits={onSaveHabits}
           onSaveWeeklyReview={onSaveWeeklyReview}
           onApplyRevisionTasks={onApplyRevisionTasks}

@@ -1023,11 +1023,21 @@ export async function encodeSharedPackToUrl(payload: SharedPackPayload): Promise
   return `${base}#share=${encoded}`;
 }
 
+export async function decodeSharedPackFromText(input: string): Promise<SharedPackPayload | null> {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const hashMatch = trimmed.match(/#share=([zu]_[A-Za-z0-9_-]+)/);
+  const directMatch = !hashMatch ? trimmed.match(/^([zu]_[A-Za-z0-9_-]+)$/) : null;
+  const token = hashMatch?.[1] ?? directMatch?.[1];
+  if (!token) return null;
+  return decodeSharedPackFromHash(`#share=${token}`);
+}
+
 export async function decodeSharedPackFromHash(hash: string): Promise<SharedPackPayload | null> {
   const match = hash.match(/#share=([zu]_[A-Za-z0-9_-]+)/);
   if (!match) return null;
   const token = match[1];
-  if (token.length > 16000) return null;
+  if (token.length > 24000) return null;
 
   const isCompressed = token.startsWith('z_');
   let rawBytes: Uint8Array;
@@ -1047,7 +1057,7 @@ export async function decodeSharedPackFromHash(hash: string): Promise<SharedPack
       const reader = ds.readable.getReader();
       const chunks: Uint8Array[] = [];
       let totalBytes = 0;
-      const MAX_DECOMPRESSED_BYTES = 65536;
+      const MAX_DECOMPRESSED_BYTES = 96000;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -1072,7 +1082,7 @@ export async function decodeSharedPackFromHash(hash: string): Promise<SharedPack
   } else if (isCompressed) {
     return null;
   } else {
-    if (rawBytes.byteLength > 65536) return null;
+    if (rawBytes.byteLength > 96000) return null;
     jsonBytes = rawBytes;
   }
 
@@ -1126,6 +1136,138 @@ export async function decodeSharedPackFromHash(hash: string): Promise<SharedPack
         date,
         category,
         notes,
+      };
+    }
+
+    if (raw.kind === 'lesson-note') {
+      const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 160) : '';
+      const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : '';
+      const lessonDate =
+        typeof raw.lessonDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.lessonDate)
+          ? raw.lessonDate
+          : '';
+      const content = typeof raw.content === 'string' ? raw.content.trim().slice(0, 8000) : '';
+      if (!title || !subject || !lessonDate || !content) return null;
+      const lessonNumber =
+        typeof raw.lessonNumber === 'number' && Number.isFinite(raw.lessonNumber)
+          ? Math.max(0, Math.min(14, Math.round(raw.lessonNumber)))
+          : undefined;
+      const teacher =
+        typeof raw.teacher === 'string' && raw.teacher.trim()
+          ? raw.teacher.trim().slice(0, 80)
+          : undefined;
+      const room =
+        typeof raw.room === 'string' && raw.room.trim()
+          ? raw.room.trim().slice(0, 30)
+          : undefined;
+      return {
+        v: 1,
+        kind: 'lesson-note',
+        subject,
+        title,
+        lessonDate,
+        lessonNumber,
+        teacher,
+        room,
+        content,
+      };
+    }
+
+    if (raw.kind === 'exam-bundle') {
+      const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 140) : '';
+      const subject = typeof raw.subject === 'string' ? raw.subject.trim().slice(0, 80) : '';
+      const date = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : '';
+      const category =
+        typeof raw.category === 'string' && raw.category.trim()
+          ? raw.category.trim().slice(0, 60)
+          : 'Sprawdzian';
+      if (!title || !subject || !date) return null;
+      const description =
+        typeof raw.description === 'string' && raw.description.trim()
+          ? raw.description.trim().slice(0, 1200)
+          : undefined;
+      const notes = Array.isArray(raw.notes)
+        ? raw.notes
+            .slice(0, 40)
+            .map((n) => (typeof n === 'string' ? n.trim().slice(0, 1200) : ''))
+            .filter(Boolean)
+        : [];
+      const syllabus = Array.isArray(raw.syllabus)
+        ? raw.syllabus
+            .slice(0, 40)
+            .map((s) => (typeof s === 'string' ? s.trim().slice(0, 200) : ''))
+            .filter(Boolean)
+        : undefined;
+      const cards = Array.isArray(raw.cards)
+        ? raw.cards
+            .slice(0, 60)
+            .map((c) => {
+              if (!c || typeof c !== 'object') return null;
+              const obj = c as { f?: unknown; b?: unknown };
+              const f = typeof obj.f === 'string' ? obj.f.trim().slice(0, 400) : '';
+              const b = typeof obj.b === 'string' ? obj.b.trim().slice(0, 600) : '';
+              return f && b ? { f, b } : null;
+            })
+            .filter((x): x is { f: string; b: string } => Boolean(x))
+        : undefined;
+      return {
+        v: 1,
+        kind: 'exam-bundle',
+        subject,
+        title,
+        date,
+        category,
+        description,
+        notes,
+        syllabus: syllabus && syllabus.length > 0 ? syllabus : undefined,
+        cards: cards && cards.length > 0 ? cards : undefined,
+      };
+    }
+
+    if (raw.kind === 'timetable-week') {
+      const weekStart =
+        typeof raw.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.weekStart)
+          ? raw.weekStart
+          : '';
+      if (!weekStart || !Array.isArray(raw.lessons)) return null;
+      const schoolClass =
+        typeof raw.schoolClass === 'string' && raw.schoolClass.trim()
+          ? raw.schoolClass.trim().slice(0, 40)
+          : undefined;
+      const lessons = raw.lessons
+        .slice(0, 65)
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const o = item as Record<string, unknown>;
+          const d = typeof o.d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.d) ? o.d : '';
+          const dow = typeof o.dow === 'number' && o.dow >= 1 && o.dow <= 5 ? (o.dow as 1 | 2 | 3 | 4 | 5) : null;
+          const n = typeof o.n === 'number' && Number.isFinite(o.n) ? Math.max(0, Math.min(14, Math.round(o.n))) : 1;
+          const s = typeof o.s === 'string' && /^\d{2}:\d{2}$/.test(o.s) ? o.s : '';
+          const e = typeof o.e === 'string' && /^\d{2}:\d{2}$/.test(o.e) ? o.e : '';
+          const sub = typeof o.sub === 'string' ? o.sub.trim().slice(0, 80) : '';
+          if (!d || !dow || !s || !e || !sub) return null;
+          return {
+            d,
+            dow,
+            n,
+            s,
+            e,
+            sub,
+            t: typeof o.t === 'string' && o.t.trim() ? o.t.trim().slice(0, 60) : undefined,
+            r: typeof o.r === 'string' && o.r.trim() ? o.r.trim().slice(0, 24) : undefined,
+            c: o.c === 1 ? (1 as const) : undefined,
+            u: o.u === 1 ? (1 as const) : undefined,
+            note: typeof o.note === 'string' && o.note.trim() ? o.note.trim().slice(0, 140) : undefined,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (lessons.length === 0) return null;
+      return {
+        v: 1,
+        kind: 'timetable-week',
+        weekStart,
+        schoolClass,
+        lessons,
       };
     }
   } catch {

@@ -1,0 +1,601 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  CheckSquare,
+  Eye,
+  Layers,
+  PenLine,
+  QrCode,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AppLanguage,
+  LessonSlot,
+  SchoolTest,
+  SharedPackPayload,
+  SubjectNote,
+} from '../types';
+import { tr } from '../utils/i18n';
+import { extractFlashcardsFromNoteContent } from '../utils/oralRadarEngine';
+import { formatShortDate } from '../utils/packingEngine';
+import { WhiteboardPhotoStrip } from './WhiteboardPhotoStrip';
+
+interface LessonNoteDrawerProps {
+  lang: AppLanguage;
+  lesson: LessonSlot | null;
+  todayYmd: string;
+  notes: SubjectNote[];
+  tests: SchoolTest[];
+  onSaveNotes: (notes: SubjectNote[]) => void;
+  onCreateFlashcardsFromNote?: (subject: string, title: string, pairs: Array<{ front: string; back: string }>, linkedTestId?: string) => void;
+  onSharePack: (payload: SharedPackPayload) => void;
+  onClose: () => void;
+}
+
+export function findNoteForLesson(
+  notes: SubjectNote[],
+  lesson: LessonSlot,
+): SubjectNote | undefined {
+  const subjLower = lesson.subject.trim().toLowerCase();
+  return (
+    notes.find((n) => n.lessonSlotId && n.lessonSlotId === lesson.id) ||
+    notes.find(
+      (n) =>
+        n.noteKind === 'lesson' &&
+        n.lessonDate === lesson.date &&
+        n.subject.trim().toLowerCase() === subjLower &&
+        (n.lessonNumber === undefined || n.lessonNumber === lesson.lessonNumber),
+    )
+  );
+}
+
+function renderLessonMarkdown(
+  content: string,
+  onToggleCheckboxLine: (lineIdx: number) => void,
+) {
+  const lines = content.split('\n');
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed text-slate-800 dark:text-zinc-200">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} className="h-2" />;
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h4 key={idx} className="text-sm font-bold text-slate-900 dark:text-zinc-50 pt-1">
+              {trimmed.slice(4)}
+            </h4>
+          );
+        }
+        if (trimmed.startsWith('## ')) {
+          return (
+            <h3 key={idx} className="text-base font-bold text-slate-900 dark:text-zinc-50 pt-1.5">
+              {trimmed.slice(3)}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith('# ')) {
+          return (
+            <h2 key={idx} className="text-lg font-bold text-slate-900 dark:text-zinc-50 pt-1.5">
+              {trimmed.slice(2)}
+            </h2>
+          );
+        }
+        const checkMatch = trimmed.match(/^-\s*\[([ xX])\]\s+(.+)$/);
+        if (checkMatch) {
+          const checked = checkMatch[1].toLowerCase() === 'x';
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => onToggleCheckboxLine(idx)}
+              className="w-full text-left flex items-start gap-2 py-0.5 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+            >
+              {checked ? (
+                <CheckSquare className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+              ) : (
+                <Square className="w-4 h-4 text-slate-400 dark:text-zinc-500 mt-0.5 shrink-0" />
+              )}
+              <span className={checked ? 'line-through text-slate-400 dark:text-zinc-500' : ''}>
+                {checkMatch[2]}
+              </span>
+            </button>
+          );
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="text-slate-400 dark:text-zinc-500 select-none">•</span>
+              <span>{trimmed.slice(2)}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="whitespace-pre-wrap">
+            {line}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+export function LessonNoteDrawer({
+  lang,
+  lesson,
+  todayYmd,
+  notes,
+  tests,
+  onSaveNotes,
+  onCreateFlashcardsFromNote,
+  onSharePack,
+  onClose,
+}: LessonNoteDrawerProps) {
+  const existingNote = useMemo(
+    () => (lesson ? findNoteForLesson(notes, lesson) ?? null : null),
+    [lesson, notes],
+  );
+
+  const [noteId, setNoteId] = useState<string>('');
+  const [title, setTitle] = useState<string>('');
+  const [content, setContent] = useState<string>('');
+  const [linkedTestId, setLinkedTestId] = useState<string>('');
+  const [photoIds, setPhotoIds] = useState<string[]>([]);
+  const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
+  const [savedLabel, setSavedLabel] = useState<string | null>(null);
+  const [cardsCreatedCount, setCardsCreatedCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!lesson) return;
+    if (existingNote) {
+      setNoteId(existingNote.id);
+      setTitle(existingNote.title);
+      setContent(existingNote.content);
+      setLinkedTestId(existingNote.linkedTestId || '');
+      setPhotoIds(existingNote.photoIds || []);
+    } else {
+      setNoteId(`lnote-${lesson.date}-${lesson.lessonNumber}-${Date.now()}`);
+      setTitle(
+        `${lesson.subject} — ${formatShortDate(lesson.date, lang)}`,
+      );
+      setContent('');
+      setLinkedTestId('');
+      setPhotoIds([]);
+    }
+    setViewMode('edit');
+    setSavedLabel(null);
+    setCardsCreatedCount(null);
+  }, [lesson?.id, existingNote?.id, lang]);
+
+  // Esc closes cleanly
+  useEffect(() => {
+    if (!lesson) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lesson, onClose]);
+
+  const subjectTests = useMemo(() => {
+    if (!lesson) return [];
+    const subjLower = lesson.subject.trim().toLowerCase();
+    return tests
+      .filter((t) => t.date >= todayYmd)
+      .sort((a, b) => {
+        const aSame = a.subject.trim().toLowerCase() === subjLower ? 0 : 1;
+        const bSame = b.subject.trim().toLowerCase() === subjLower ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+        return a.date.localeCompare(b.date);
+      });
+  }, [lesson, tests, todayYmd]);
+
+  const extractedPairs = useMemo(
+    () => extractFlashcardsFromNoteContent(content),
+    [content],
+  );
+
+  if (!lesson) return null;
+
+  const persistCurrentNote = (
+    nextTitle = title,
+    nextContent = content,
+    nextLinkedTestId = linkedTestId,
+    nextPhotoIds = photoIds,
+  ) => {
+    const cleanTitle =
+      nextTitle.trim() || `${lesson.subject} — ${formatShortDate(lesson.date, lang)}`;
+    const nowIso = new Date().toISOString();
+    const record: SubjectNote = {
+      id: noteId || `lnote-${Date.now()}`,
+      subject: lesson.subject,
+      title: cleanTitle,
+      content: nextContent,
+      linkedTestId: nextLinkedTestId || undefined,
+      photoIds: nextPhotoIds.length > 0 ? nextPhotoIds : undefined,
+      updatedAt: nowIso,
+      noteKind: 'lesson',
+      lessonDate: lesson.date,
+      lessonNumber: lesson.lessonNumber,
+      lessonSlotId: lesson.id,
+      teacher: lesson.teacher || undefined,
+      room: lesson.room || undefined,
+    };
+
+    const exists = notes.some((n) => n.id === record.id);
+    const updated = exists
+      ? notes.map((n) => (n.id === record.id ? record : n))
+      : [record, ...notes];
+    onSaveNotes(updated);
+    const dt = new Date();
+    setSavedLabel(
+      `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`,
+    );
+  };
+
+  const appendSnippet = (snippet: string) => {
+    const prefix = content.trim().length > 0 ? `${content.trimEnd()}\n\n` : '';
+    const next = `${prefix}${snippet}`;
+    setContent(next);
+    setViewMode('edit');
+    persistCurrentNote(title, next, linkedTestId, photoIds);
+  };
+
+  const handleTogglePreviewCheckbox = (lineIdx: number) => {
+    const lines = content.split('\n');
+    const target = lines[lineIdx];
+    if (!target) return;
+    if (/^(\s*-\s*\[)x(\]\s+)/i.test(target)) {
+      lines[lineIdx] = target.replace(/^(\s*-\s*\[)x(\]\s+)/i, '$1 $2');
+    } else if (/^(\s*-\s*\[) (\]\s+)/.test(target)) {
+      lines[lineIdx] = target.replace(/^(\s*-\s*\[) (\]\s+)/, '$1x$2');
+    }
+    const next = lines.join('\n');
+    setContent(next);
+    persistCurrentNote(title, next, linkedTestId, photoIds);
+  };
+
+  const handleDelete = () => {
+    if (!existingNote && !notes.some((n) => n.id === noteId)) {
+      onClose();
+      return;
+    }
+    onSaveNotes(notes.filter((n) => n.id !== noteId));
+    onClose();
+  };
+
+  const handleShareLessonNote = () => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    persistCurrentNote();
+    onSharePack({
+      v: 1,
+      kind: 'lesson-note',
+      subject: lesson.subject,
+      title: title.trim() || `${lesson.subject} — ${formatShortDate(lesson.date, lang)}`,
+      lessonDate: lesson.date,
+      lessonNumber: lesson.lessonNumber,
+      teacher: lesson.teacher || undefined,
+      room: lesson.room || undefined,
+      content: trimmed,
+    });
+  };
+
+  const handleMakeFlashcards = () => {
+    if (!onCreateFlashcardsFromNote || extractedPairs.length === 0) return;
+    persistCurrentNote();
+    onCreateFlashcardsFromNote(
+      lesson.subject,
+      title.trim() || `${lesson.subject} — ${formatShortDate(lesson.date, lang)}`,
+      extractedPairs,
+      linkedTestId || undefined,
+    );
+    setCardsCreatedCount(extractedPairs.length);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr(lang, 'Notatka z lekcji', 'Lesson Note')}
+    >
+      <div className="w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
+              <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <span className="font-semibold text-sky-700 dark:text-sky-400 truncate">
+                {lesson.subject}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {formatShortDate(lesson.date, lang)}
+              </span>
+              {lesson.lessonNumber > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    {tr(lang, `lekcja ${lesson.lessonNumber}`, `period ${lesson.lessonNumber}`)}
+                  </span>
+                </>
+              )}
+              {lesson.room && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {tr(lang, 's.', 'rm')} {lesson.room}
+                  </span>
+                </>
+              )}
+            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={() => {
+                if (content.trim() || photoIds.length > 0 || existingNote) {
+                  persistCurrentNote();
+                }
+              }}
+              placeholder={tr(lang, 'Temat lekcji...', 'Lesson topic...')}
+              className="mt-1 w-full bg-transparent text-base font-bold text-slate-900 dark:text-zinc-50 focus:outline-none focus:ring-0 placeholder:text-slate-400"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (content.trim() || photoIds.length > 0) {
+                persistCurrentNote();
+              }
+              onClose();
+            }}
+            aria-label={tr(lang, 'Zamknij', 'Close')}
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* Quick template bar + Edit/Preview toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  appendSnippet(
+                    tr(lang, '## Najważniejsze\n- ', '## Key Takeaways\n- '),
+                  )
+                }
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 whitespace-nowrap"
+              >
+                + {tr(lang, 'Wnioski', 'Takeaways')}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  appendSnippet(
+                    tr(
+                      lang,
+                      '## Pojęcia i wzory\nPojęcie: definicja lub wzór',
+                      '## Terms & Formulas\nTerm: definition or formula',
+                    ),
+                  )
+                }
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 whitespace-nowrap"
+              >
+                + {tr(lang, 'Pojęcie: definicja', 'Term: Definition')}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  appendSnippet(
+                    tr(
+                      lang,
+                      '### Na sprawdzian!\n- ',
+                      '### Likely on exam!\n- ',
+                    ),
+                  )
+                }
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 whitespace-nowrap"
+              >
+                + {tr(lang, 'Na sprawdzian', 'Exam Hint')}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  appendSnippet(
+                    tr(
+                      lang,
+                      '- [ ] Do powtórzenia po lekcji',
+                      '- [ ] Review after class',
+                    ),
+                  )
+                }
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 whitespace-nowrap"
+              >
+                + {tr(lang, 'Checklista', 'Checklist')}
+              </button>
+            </div>
+
+            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('edit')}
+                className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                  viewMode === 'edit'
+                    ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                <PenLine className="w-3 h-3" />
+                {tr(lang, 'Edycja', 'Edit')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                  viewMode === 'preview'
+                    ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                <Eye className="w-3 h-3" />
+                {tr(lang, 'Podgląd', 'Preview')}
+              </button>
+            </div>
+          </div>
+
+          {/* Editor / Preview */}
+          {viewMode === 'edit' ? (
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              onBlur={() => {
+                if (content.trim() || photoIds.length > 0 || existingNote) {
+                  persistCurrentNote();
+                }
+              }}
+              rows={9}
+              placeholder={tr(
+                lang,
+                'Zapisuj notatki z lekcji...\nWskazówka: wiersze w formacie "Pojęcie: definicja" zamienisz 1 kliknięciem w fiszki do quizu.',
+                'Write your class notes here...\nTip: lines written as "Term: definition" can be converted into flashcards in 1 click.',
+              )}
+              className="w-full rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950 px-3.5 py-3 text-sm leading-relaxed text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 dark:focus:border-sky-500 resize-y"
+            />
+          ) : (
+            <div className="min-h-[210px] rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950 px-4 py-3">
+              {content.trim() ? (
+                renderLessonMarkdown(content, handleTogglePreviewCheckbox)
+              ) : (
+                <p className="text-sm text-slate-400 dark:text-zinc-500">
+                  {tr(lang, 'Brak treści notatki.', 'No note content yet.')}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Optional Exam link */}
+          {subjectTests.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <label
+                htmlFor="lesson-note-exam-link"
+                className="text-xs font-medium text-slate-600 dark:text-zinc-400 whitespace-nowrap"
+              >
+                {tr(lang, 'Powiąż ze sprawdzianem:', 'Link to upcoming exam:')}
+              </label>
+              <select
+                id="lesson-note-exam-link"
+                value={linkedTestId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLinkedTestId(val);
+                  if (content.trim() || photoIds.length > 0 || existingNote) {
+                    persistCurrentNote(title, content, val, photoIds);
+                  }
+                }}
+                className="flex-1 min-h-[38px] rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 text-xs text-slate-800 dark:text-zinc-200"
+              >
+                <option value="">{tr(lang, 'Brak powiązania', 'None')}</option>
+                {subjectTests.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.subject} · {t.title} ({formatShortDate(t.date, lang)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Offline Whiteboard Photos */}
+          <div className="pt-1 border-t border-slate-100 dark:border-zinc-800">
+            <WhiteboardPhotoStrip
+              lang={lang}
+              photoIds={photoIds}
+              onChangePhotoIds={(nextIds) => {
+                setPhotoIds(nextIds);
+                persistCurrentNote(title, content, linkedTestId, nextIds);
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onCreateFlashcardsFromNote && (
+              <button
+                type="button"
+                disabled={extractedPairs.length === 0}
+                onClick={handleMakeFlashcards}
+                title={tr(
+                  lang,
+                  'Użyj wierszy "Pojęcie: definicja" w notatce',
+                  'Uses "Term: definition" lines in your note',
+                )}
+                className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                {cardsCreatedCount !== null
+                  ? tr(lang, `Dodano ${cardsCreatedCount} fiszek`, `Created ${cardsCreatedCount} cards`)
+                  : tr(
+                      lang,
+                      `Zrób fiszki (${extractedPairs.length})`,
+                      `Make Cards (${extractedPairs.length})`,
+                    )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!content.trim()}
+              onClick={handleShareLessonNote}
+              className="min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <QrCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              {tr(lang, 'Udostępnij QR', 'Share QR')}
+            </button>
+
+            {(existingNote || notes.some((n) => n.id === noteId)) && (
+              <button
+                type="button"
+                onClick={handleDelete}
+                aria-label={tr(lang, 'Usuń notatkę', 'Delete note')}
+                className="min-h-[40px] px-2.5 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center justify-center"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3 ml-auto">
+            {savedLabel && (
+              <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                {tr(lang, 'Zapisano', 'Saved')} {savedLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                persistCurrentNote();
+                onClose();
+              }}
+              className="min-h-[40px] px-4 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Check className="w-3.5 h-3.5" />
+              {tr(lang, 'Zapisz notatkę', 'Save Note')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

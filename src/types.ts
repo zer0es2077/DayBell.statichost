@@ -255,6 +255,14 @@ export interface LibrusWorkspaceData {
   bookmarkedFormulaIds?: string[];
   luckyNumber?: LuckyNumberInfo | null;
   teacherNotes?: Record<string, string>;
+  oralTrackers?: Record<string, OralTrackerRecord>;
+}
+
+export interface OralTrackerRecord {
+  subject: string;
+  npAllowance: number; // semester NP ("nieprzygotowanie") quota (0..6, default 2)
+  npUsedDates: string[]; // YYYY-MM-DD dates when NP was used
+  lastCalledDate?: string; // YYYY-MM-DD manually logged oral questioning date
 }
 
 export interface SubjectKit {
@@ -676,6 +684,48 @@ export type SharedPackPayload =
       date: string;
       category: string;
       notes: string[];
+    }
+  | {
+      v: 1;
+      kind: 'lesson-note';
+      subject: string;
+      title: string;
+      lessonDate: string;
+      lessonNumber?: number;
+      teacher?: string;
+      room?: string;
+      content: string;
+    }
+  | {
+      v: 1;
+      kind: 'exam-bundle';
+      subject: string;
+      title: string;
+      date: string;
+      category: string;
+      description?: string;
+      notes: string[];
+      syllabus?: string[];
+      cards?: Array<{ f: string; b: string }>;
+    }
+  | {
+      v: 1;
+      kind: 'timetable-week';
+      weekStart: string;
+      schoolClass?: string;
+      lessons: Array<{
+        d: string;
+        dow: DayOfWeek;
+        n: number;
+        s: string;
+        e: string;
+        sub: string;
+        t?: string;
+        r?: string;
+        c?: 1;
+        u?: 1;
+        note?: string;
+      }>;
     };
 
 export interface SubjectNote {
@@ -687,6 +737,12 @@ export interface SubjectNote {
   linkedTestId?: string;
   photoIds?: string[];
   updatedAt: string;
+  noteKind?: 'subject' | 'lesson';
+  lessonDate?: string; // YYYY-MM-DD
+  lessonNumber?: number;
+  lessonSlotId?: string;
+  teacher?: string;
+  room?: string;
 }
 
 export type SyllabusConfidence = 'low' | 'medium' | 'high';
@@ -803,7 +859,7 @@ export type PolishVoivodeship =
 export interface StealthArcadeSettings {
   disguiseMode: boolean; // Monochrome notebook skin
   soundEnabled: boolean; // Muted by default for class safety
-  hideTargetPage: 0 | 2; // 0 = Today, 2 = Study Hub decoy view
+  hideTargetPage: 0 | 2 | 'decoy'; // 0 = Today, 2 = Study Hub, 'decoy' = Full-screen Study Notes Decoy
   bossKeyCode: 'Escape' | 'Shift+H' | 'Backquote';
 }
 

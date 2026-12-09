@@ -847,7 +847,7 @@ async function startServer() {
                 if (id.includes('vite/dist/client/client.mjs')) {
                   return code.replace(
                     /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
-                    'const transport = normalizeModuleRunnerTransport({ send() {} });',
+                    'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });',
                   );
                 }
               },
