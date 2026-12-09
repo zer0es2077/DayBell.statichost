@@ -552,30 +552,34 @@ function GameSnake({
     return () => window.clearInterval(id);
   }, [active, bestScore, draw, onNewBest, soundEnabled, speed, status]);
 
+  const nudgeDir = useCallback(
+    (dx: number, dy: number) => {
+      if (status === 'TITLE_MENU' || status === 'GAME_OVER') {
+        startNew();
+      } else if (status === 'PAUSED') {
+        setStatus('PLAYING');
+      }
+      queueDir(dx, dy);
+    },
+    [queueDir, startNew, status],
+  );
+
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const startIfTitle = () => {
-        if (status === 'TITLE_MENU') startNew();
-        else if (status === 'PAUSED') setStatus('PLAYING');
-      };
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
-        startIfTitle();
-        queueDir(0, -1);
+        nudgeDir(0, -1);
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();
-        startIfTitle();
-        queueDir(0, 1);
+        nudgeDir(0, 1);
       } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
-        startIfTitle();
-        queueDir(-1, 0);
+        nudgeDir(-1, 0);
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
-        startIfTitle();
-        queueDir(1, 0);
-      } else if (e.key === ' ') {
+        nudgeDir(1, 0);
+      } else if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
         if (status === 'PLAYING') setStatus('PAUSED');
         else if (status === 'PAUSED') setStatus('PLAYING');
@@ -584,7 +588,7 @@ function GameSnake({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, queueDir, startNew, status]);
+  }, [active, nudgeDir, startNew, status]);
 
   return (
     <div className="max-w-md mx-auto space-y-3">
@@ -654,8 +658,8 @@ function GameSnake({
           const dy = t.clientY - touchRef.current.y;
           touchRef.current = null;
           if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) return;
-          if (Math.abs(dx) > Math.abs(dy)) queueDir(dx > 0 ? 1 : -1, 0);
-          else queueDir(0, dy > 0 ? 1 : -1);
+          if (Math.abs(dx) > Math.abs(dy)) nudgeDir(dx > 0 ? 1 : -1, 0);
+          else nudgeDir(0, dy > 0 ? 1 : -1);
         }}
       >
         <canvas ref={canvasRef} width={360} height={360} className="w-full h-full block" />
@@ -706,7 +710,7 @@ function GameSnake({
         <div />
         <button
           type="button"
-          onClick={() => queueDir(0, -1)}
+          onClick={() => nudgeDir(0, -1)}
           aria-label="Up"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-700 dark:text-zinc-200 active:scale-95"
         >
@@ -715,7 +719,7 @@ function GameSnake({
         <div />
         <button
           type="button"
-          onClick={() => queueDir(-1, 0)}
+          onClick={() => nudgeDir(-1, 0)}
           aria-label="Left"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-700 dark:text-zinc-200 active:scale-95"
         >
@@ -723,7 +727,7 @@ function GameSnake({
         </button>
         <button
           type="button"
-          onClick={() => queueDir(0, 1)}
+          onClick={() => nudgeDir(0, 1)}
           aria-label="Down"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-700 dark:text-zinc-200 active:scale-95"
         >
@@ -731,7 +735,7 @@ function GameSnake({
         </button>
         <button
           type="button"
-          onClick={() => queueDir(1, 0)}
+          onClick={() => nudgeDir(1, 0)}
           aria-label="Right"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-700 dark:text-zinc-200 active:scale-95"
         >
@@ -1280,28 +1284,39 @@ function GameBlockDrop({
     return () => window.clearInterval(id);
   }, [active, lines, status, stepDown]);
 
+  const ensurePlaying = useCallback(() => {
+    if (status === 'TITLE_MENU' || status === 'GAME_OVER') {
+      startNew();
+      return false;
+    }
+    if (status === 'PAUSED') {
+      setStatus('PLAYING');
+      return false;
+    }
+    return true;
+  }, [startNew, status]);
+
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === ' ' && status !== 'PLAYING') {
+      if ((e.key === ' ' || e.key === 'Enter') && status !== 'PLAYING') {
         e.preventDefault();
         if (status === 'PAUSED') setStatus('PLAYING');
         else startNew();
         return;
       }
-      if (status !== 'PLAYING') return;
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
-        moveX(-1);
+        if (ensurePlaying()) moveX(-1);
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
-        moveX(1);
+        if (ensurePlaying()) moveX(1);
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
         e.preventDefault();
-        stepDown();
+        if (ensurePlaying()) stepDown();
       } else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
-        rotatePiece();
+        if (ensurePlaying()) rotatePiece();
       } else if (e.key === ' ') {
         e.preventDefault();
         hardDrop();
@@ -1309,7 +1324,7 @@ function GameBlockDrop({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, hardDrop, moveX, rotatePiece, startNew, status, stepDown]);
+  }, [active, ensurePlaying, hardDrop, moveX, rotatePiece, startNew, status, stepDown]);
 
   return (
     <div className="max-w-sm mx-auto space-y-3">
@@ -1387,7 +1402,9 @@ function GameBlockDrop({
       <div className="grid grid-cols-4 gap-2 max-w-[260px] mx-auto">
         <button
           type="button"
-          onClick={() => moveX(-1)}
+          onClick={() => {
+            if (ensurePlaying()) moveX(-1);
+          }}
           aria-label="Left"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center"
         >
@@ -1395,7 +1412,9 @@ function GameBlockDrop({
         </button>
         <button
           type="button"
-          onClick={rotatePiece}
+          onClick={() => {
+            if (ensurePlaying()) rotatePiece();
+          }}
           aria-label="Rotate"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center"
         >
@@ -1403,7 +1422,9 @@ function GameBlockDrop({
         </button>
         <button
           type="button"
-          onClick={hardDrop}
+          onClick={() => {
+            if (ensurePlaying()) hardDrop();
+          }}
           aria-label="Drop"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center"
         >
@@ -1411,7 +1432,9 @@ function GameBlockDrop({
         </button>
         <button
           type="button"
-          onClick={() => moveX(1)}
+          onClick={() => {
+            if (ensurePlaying()) moveX(1);
+          }}
           aria-label="Right"
           className="min-h-[44px] rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 flex items-center justify-center"
         >
@@ -1440,6 +1463,17 @@ export function StealthArcadeOverlay({
 }: StealthArcadeOverlayProps) {
   const [activeGame, setActiveGame] = useState<ArcadeGameId>('2048');
   const [scores, setScores] = useState<HighScores>(() => readScores());
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+
+  // Move keyboard focus onto the overlay container on open or tab switch so Space/Enter never re-click header buttons
+  useEffect(() => {
+    if (!isOpen) return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && activeEl !== overlayRef.current) {
+      activeEl.blur?.();
+    }
+    overlayRef.current?.focus({ preventScroll: true });
+  }, [isOpen, activeGame]);
 
   const updateScore = useCallback((patch: Partial<HighScores>) => {
     setScores((prev) => {
@@ -1452,9 +1486,11 @@ export function StealthArcadeOverlay({
   // Kept mounted & hidden with CSS so pressing Boss Key hides in 0ms while preserving paused game state
   return (
     <div
+      ref={overlayRef}
+      tabIndex={-1}
       className={
         isOpen
-          ? 'fixed inset-0 z-50 bg-slate-50 dark:bg-zinc-950 flex flex-col overflow-hidden'
+          ? 'fixed inset-0 z-50 bg-slate-50 dark:bg-zinc-950 flex flex-col overflow-hidden outline-none'
           : 'hidden'
       }
       role="dialog"

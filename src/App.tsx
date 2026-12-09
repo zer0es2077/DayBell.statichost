@@ -3233,6 +3233,16 @@ export default function App() {
         oneOffTasks: [...tasks, ...kept],
       };
     });
+    if (tasks.length > 0) {
+      showToast(
+        tr(lang, 'Plan powtórek dodany do Dziś', 'Revision Plan Added to Today'),
+        tr(
+          lang,
+          `Zaplanowano ${tasks.length} sesji powtórek w Twoim dziennym planie.`,
+          `Scheduled ${tasks.length} revision sessions across your upcoming afternoons.`,
+        ),
+      );
+    }
   };
 
   const handleClearRevisionTasks = () => {
@@ -3290,17 +3300,19 @@ export default function App() {
       const keyLower = e.key.toLowerCase();
       const isGKey = e.code === 'KeyG' || keyLower === 'g';
       const isHKey = e.code === 'KeyH' || keyLower === 'h';
+      const isF9 = e.key === 'F9' || e.code === 'F9';
       const isCtrlShiftG = (e.ctrlKey || e.metaKey) && e.shiftKey && isGKey;
-      const isAltG = e.altKey && !e.metaKey && isGKey;
+      const isAltShiftG = e.altKey && e.shiftKey && isGKey;
+      const isAltG = e.altKey && !e.metaKey && !e.ctrlKey && isGKey;
 
       if (arcadeOpen) {
-        const isEsc = e.key === 'Escape';
+        const isEsc = e.key === 'Escape' || e.code === 'Escape';
         const isShiftH =
           stealthSettings.bossKeyCode === 'Shift+H' && e.shiftKey && isHKey;
         const isBackquote =
           stealthSettings.bossKeyCode === 'Backquote' &&
           (e.code === 'Backquote' || e.key === '`' || e.key === '~');
-        if (isEsc || isShiftH || isBackquote || isCtrlShiftG || isAltG) {
+        if (isEsc || isF9 || isShiftH || isBackquote || isCtrlShiftG || isAltShiftG || isAltG) {
           e.preventDefault();
           e.stopPropagation();
           setArcadeOpen(false);
@@ -3318,7 +3330,7 @@ export default function App() {
             target.isContentEditable),
       );
 
-      if (isCtrlShiftG || (!isTypingField && isAltG)) {
+      if (isF9 || isAltShiftG || isCtrlShiftG || (!isTypingField && isAltG)) {
         e.preventDefault();
         e.stopPropagation();
         setArcadeOpen(true);
@@ -3355,7 +3367,7 @@ export default function App() {
         <button
           type="button"
           onClick={handleBrandTap}
-          className="select-none text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
+          className="select-none touch-manipulation text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap shrink-0 transition-colors"
         >
           DayBell
         </button>
@@ -3446,7 +3458,7 @@ export default function App() {
         <button
           type="button"
           onClick={handleBrandTap}
-          className="select-none text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
+          className="select-none touch-manipulation text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50 whitespace-nowrap shrink-0"
         >
           DayBell
         </button>

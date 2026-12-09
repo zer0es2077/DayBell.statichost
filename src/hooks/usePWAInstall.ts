@@ -59,7 +59,35 @@ function initPWAUpdateManager() {
   if (pwaManagerInitialized || typeof window === 'undefined') return;
   pwaManagerInitialized = true;
 
-  if (import.meta.env.DEV || !('serviceWorker' in navigator)) return;
+  if (!('serviceWorker' in navigator)) return;
+
+  if (import.meta.env.DEV) {
+    // Clean up any stale dev-sw.js left over from earlier preview sessions so the browser never serves old cached modules
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then(async (registrations) => {
+        if (registrations.length === 0) return;
+        const hadController = Boolean(navigator.serviceWorker.controller);
+        await Promise.all(registrations.map((reg) => reg.unregister().catch(() => false)));
+        if ('caches' in window) {
+          const names = await window.caches.keys().catch(() => []);
+          await Promise.all(names.map((n) => window.caches.delete(n).catch(() => false)));
+        }
+        if (hadController) {
+          try {
+            const flag = 'daybell_dev_sw_cleaned_v1';
+            if (!window.sessionStorage.getItem(flag)) {
+              window.sessionStorage.setItem(flag, '1');
+              window.location.reload();
+            }
+          } catch {
+            // ignore storage errors
+          }
+        }
+      })
+      .catch(() => {});
+    return;
+  }
 
   const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
 

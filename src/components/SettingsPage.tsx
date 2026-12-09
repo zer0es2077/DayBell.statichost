@@ -550,8 +550,8 @@ export function SettingsPage({
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
                   {tr(
                     lang,
-                    'Otwórz skrótem Ctrl+Shift+G, Alt+G lub 5 szybkimi kliknięciami w logo DayBell. Natychmiastowe ukrycie klawiszem Boss Key.',
-                    'Open with Ctrl+Shift+G, Alt+G, or 5 quick taps on the DayBell logo. Instant 0ms hide with Boss Key.',
+                    'Otwórz klawiszem F9, Alt+Shift+G, Ctrl+Shift+G lub 5 szybkimi kliknięciami w logo DayBell. Natychmiastowe ukrycie klawiszem Esc / Boss Key.',
+                    'Open with F9, Alt+Shift+G, Ctrl+Shift+G, or 5 quick taps on the DayBell logo. Instant 0ms hide with Esc / Boss Key.',
                   )}
                 </p>
               </div>
