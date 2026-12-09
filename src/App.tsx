@@ -3951,6 +3951,7 @@ export default function App() {
                 onSaveOralTrackers={handleSaveOralTrackers}
                 onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
                 onOpenPasteDrop={() => setPasteDropOpen(true)}
+                ownerAiToken={ownerPin.token}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);

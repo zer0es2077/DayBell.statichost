@@ -1,9 +1,12 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
+  AppLanguage,
+  CardDifficulty,
   CommutePlace,
   DayOfWeek,
   DigestAnalysis,
   ExemptionKind,
+  FlashcardItem,
   HomeworkItem,
   ImportBatchResult,
   LessonSlot,
@@ -869,3 +872,174 @@ async function runStructuredImport(
     messages,
   };
 }
+
+export async function generateSpeedrunQuizPack(params: {
+  subject: string;
+  topic: string;
+  notesText: string;
+  count: number;
+  difficulty: 'basics' | 'standard' | 'boss';
+  lang: AppLanguage;
+  today: string;
+  existingFronts?: string[];
+  imageBase64?: string;
+  imageMimeType?: string;
+}): Promise<{ title: string; subject: string; cards: FlashcardItem[] }> {
+  const ai = getGeminiClient();
+  const safeCount = Math.max(10, Math.min(40, Math.round(params.count || 20)));
+  const subject = params.subject.trim() || (params.lang === 'en' ? 'School' : 'Szkoła');
+  const topic = params.topic.trim() || subject;
+  const snippet = params.notesText.trim().slice(0, 12000);
+  const avoid = (params.existingFronts ?? [])
+    .map((f) => f.trim())
+    .filter(Boolean)
+    .slice(0, 35);
+
+  const diffRule =
+    params.difficulty === 'basics'
+      ? 'Core foundations, essential definitions, dates, and formulas.'
+      : params.difficulty === 'boss'
+        ? 'Hard exam-level traps, subtle distinctions, cause-and-effect, and classic student mistakes.'
+        : 'Balanced exam mix: 40% key definitions/facts, 40% conceptual links/comparisons, 20% tricky exam questions.';
+
+  const promptText = [
+    `Generate EXACTLY ${safeCount} rich active-recall speedrun quiz items in ${params.lang === 'en' ? 'English' : 'Polish'} for subject "${subject}" and topic "${topic}".`,
+    `Difficulty profile: ${diffRule}`,
+    avoid.length > 0 ? `Do NOT duplicate these existing prompts: ${avoid.join(' | ')}` : '',
+    `Requirements for every item:`,
+    `- front: crisp, direct question or prompt.`,
+    `- back: short, exact answer (1-12 words) suitable for rapid typing & matching.`,
+    `- distractors: exactly 3 plausible wrong answers of similar length/style (never equal to back).`,
+    `- cloze: a complete sentence containing the exact blank wrapped in {{double braces}} (e.g. "Photosynthesis converts light into {{chemical energy}}.").`,
+    `- tfStatement: a clear standalone claim; tfIsTrue: boolean (~50% true, ~50% subtly false exam traps).`,
+    `- hint: short memory clue without giving away the word directly.`,
+    `- explanation: 1 concise sentence explaining why the answer is right.`,
+    `- difficulty: "easy", "medium", or "hard".`,
+    `- topic: short subtopic tag.`,
+    snippet
+      ? `\nStudy notes / syllabus / textbook text:\n${snippet}`
+      : params.imageBase64
+        ? `\nExtract all testable facts, definitions, formulas, and concepts from the attached worksheet/textbook image.`
+        : `\nCover the most frequently tested curriculum material for this subject and topic.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const contents =
+    params.imageBase64 && params.imageMimeType
+      ? {
+          parts: [
+            {
+              inlineData: {
+                mimeType: params.imageMimeType,
+                data: params.imageBase64,
+              },
+            },
+            { text: promptText },
+          ],
+        }
+      : promptText;
+
+  const response = await ai.models.generateContent({
+    model: MODEL_NAME,
+    contents,
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      systemInstruction:
+        'You are an expert academic tutor creating high-yield speedrun exam quizzes. Return strictly valid JSON matching the schema.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          subject: { type: Type.STRING },
+          cards: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                front: { type: Type.STRING },
+                back: { type: Type.STRING },
+                distractors: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                cloze: { type: Type.STRING },
+                tfStatement: { type: Type.STRING },
+                tfIsTrue: { type: Type.BOOLEAN },
+                hint: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+                difficulty: { type: Type.STRING },
+                topic: { type: Type.STRING },
+              },
+              required: ['front', 'back', 'distractors', 'cloze', 'tfStatement', 'tfIsTrue', 'hint', 'explanation'],
+            },
+          },
+        },
+        required: ['title', 'subject', 'cards'],
+      },
+    },
+  });
+
+  const rawText = (response.text ?? '{}').trim();
+  const parsed = JSON.parse(rawText) as {
+    title?: string;
+    subject?: string;
+    cards?: Array<{
+      front?: string;
+      back?: string;
+      distractors?: string[];
+      cloze?: string;
+      tfStatement?: string;
+      tfIsTrue?: boolean;
+      hint?: string;
+      explanation?: string;
+      difficulty?: string;
+      topic?: string;
+    }>;
+  };
+
+  const stamp = Date.now();
+  const cards: FlashcardItem[] = (parsed.cards ?? [])
+    .map((c, idx): FlashcardItem | null => {
+      const front = (c.front ?? '').trim();
+      const back = (c.back ?? '').trim();
+      if (!front || !back) return null;
+      const diff =
+        c.difficulty === 'easy' || c.difficulty === 'medium' || c.difficulty === 'hard'
+          ? (c.difficulty as CardDifficulty)
+          : 'medium';
+      const distractors = Array.isArray(c.distractors)
+        ? c.distractors
+            .map((d) => String(d ?? '').trim())
+            .filter((d) => d && d.toLowerCase() !== back.toLowerCase())
+            .slice(0, 3)
+        : undefined;
+      return {
+        id: `fc-ai-${stamp}-${idx}`,
+        front,
+        back,
+        easeFactor: 2.5,
+        intervalDays: 0,
+        repetitions: 0,
+        nextReviewDate: params.today,
+        distractors: distractors && distractors.length > 0 ? distractors : undefined,
+        cloze: c.cloze && /\{\{.+?\}\}/.test(c.cloze) ? c.cloze.trim() : undefined,
+        tfStatement: c.tfStatement?.trim() || undefined,
+        tfIsTrue: typeof c.tfIsTrue === 'boolean' ? c.tfIsTrue : undefined,
+        hint: c.hint?.trim() || undefined,
+        explanation: c.explanation?.trim() || undefined,
+        difficulty: diff,
+        topic: c.topic?.trim() || undefined,
+        masteryLevel: 'new',
+      };
+    })
+    .filter((x): x is FlashcardItem => Boolean(x));
+
+  return {
+    title: (parsed.title || topic).trim(),
+    subject: (parsed.subject || subject).trim(),
+    cards,
+  };
+}
+

@@ -647,6 +647,53 @@ export function CalendarPage({
               </button>
             )}
 
+            {onSharePack && timetable.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const sorted = [...timetable].sort(
+                    (a, b) => a.dayOfWeek - b.dayOfWeek || a.lessonNumber - b.lessonNumber,
+                  );
+                  const monday = getMondayYmd(weekStartYmd || todayYmd);
+                  onSharePack({
+                    v: 1,
+                    kind: 'timetable-week',
+                    weekStart: monday,
+                    lessons: sorted.slice(0, 60).map((l) => ({
+                      d: l.date || addDaysYmd(monday, l.dayOfWeek - 1),
+                      dow: l.dayOfWeek,
+                      n: l.lessonNumber,
+                      s: l.startTime,
+                      e: l.endTime,
+                      sub: l.subject,
+                      r: l.room || undefined,
+                      t: l.teacher || undefined,
+                      c: l.isCancelled ? 1 : undefined,
+                      u: l.isSubstitution ? 1 : undefined,
+                      note: l.note || undefined,
+                    })),
+                  });
+                }}
+                title={tr(lang, 'Udostępnij plan tygodnia kodem QR / linkiem', 'Share weekly timetable via QR / link')}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>{tr(lang, 'Plan QR', 'Share QR')}</span>
+              </button>
+            )}
+
+            {onOpenPasteDrop && (
+              <button
+                type="button"
+                onClick={onOpenPasteDrop}
+                title={tr(lang, 'Wklej link pakietu od znajomego z klasy', 'Paste a classmate share link')}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[42px] text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{tr(lang, 'Wklej pakiet', 'Paste Drop')}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {

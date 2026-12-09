@@ -1,22 +1,26 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Brain,
-  Check,
   CheckCircle2,
-  Copy,
+  ClipboardPaste,
+  Flame,
+  Grid2x2,
+  Headphones,
   Layers,
   Play,
   Plus,
   QrCode,
+  Rocket,
   RotateCw,
   Sparkles,
+  TextCursorInput,
   Trash2,
-  X,
   Zap,
 } from 'lucide-react';
 import type {
   AppLanguage,
+  ExamSyllabusTopic,
   FlashcardDeck,
   FlashcardItem,
   MistakeLogEntry,
@@ -28,18 +32,36 @@ import type {
 import { tr } from '../utils/i18n';
 import {
   applySm2Review,
-  buildOwnAiFlashcardsPrompt,
   getDueCardsForDeck,
-  parseOwnAiFlashcardsJson,
 } from '../utils/studyEngines';
 import {
   buildQuizFromDeck,
   evaluateTypedAnswer,
   type QuizQuestion,
 } from '../utils/studentOsEngines';
+import {
+  assembleSpeedrunMaterial,
+  cardToSpeedrunItem,
+  type SpeedrunItem,
+  type SpeedrunSourceId,
+} from '../utils/speedrunEngines';
+import {
+  isStudyFeatureUnlocked,
+  type StudyFeatureId,
+} from '../utils/studyEntitlements';
+import { AdaptiveLearnPanel } from './AdaptiveLearnPanel';
+import { AudioOralDrillPanel } from './AudioOralDrillPanel';
+import { ClozeTrueFalseBlitzPanel } from './ClozeTrueFalseBlitzPanel';
+import { ExamCramSprintPanel } from './ExamCramSprintPanel';
 import { LightningCramPanel } from './LightningCramPanel';
+import { RapidMatchGridPanel } from './RapidMatchGridPanel';
+import {
+  SpeedrunPackCreatorModal,
+  type PackCreatorInitialTab,
+} from './SpeedrunPackCreatorModal';
 
-type FlashcardWorkspaceMode = 'sm2' | 'cram' | 'quiz' | 'mistakes';
+type FlashcardWorkspaceMode = 'studio' | 'sprint' | 'sm2' | 'quiz' | 'mistakes';
+type StudioDrillMode = 'adaptive' | 'match' | 'blitz' | 'cram' | 'oral';
 type QuizFormat = 'mc' | 'typed' | 'blurting';
 
 interface StudyFlashcardsTabProps {
@@ -49,7 +71,9 @@ interface StudyFlashcardsTabProps {
   tests: SchoolTest[];
   subjects: string[];
   notes?: SubjectNote[];
+  syllabi?: ExamSyllabusTopic[];
   mistakeLogs: MistakeLogEntry[];
+  ownerAiToken?: string | null;
   onSaveDecks: (decks: FlashcardDeck[]) => void;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
   onSharePack: (payload: SharedPackPayload) => void;
@@ -62,12 +86,18 @@ export function StudyFlashcardsTab({
   tests,
   subjects,
   notes = [],
+  syllabi = [],
   mistakeLogs,
+  ownerAiToken = null,
   onSaveDecks,
   onSaveMistakeLogs,
   onSharePack,
 }: StudyFlashcardsTabProps) {
-  const [mode, setMode] = useState<FlashcardWorkspaceMode>('sm2');
+  const [mode, setMode] = useState<FlashcardWorkspaceMode>('studio');
+  const [studioMode, setStudioMode] = useState<StudioDrillMode>('adaptive');
+  const [studioSourceId, setStudioSourceId] = useState<SpeedrunSourceId>(() =>
+    decks[0] ? `deck:${decks[0].id}` : notes.length > 0 ? 'notes-terms' : 'all-due',
+  );
 
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(decks[0]?.id ?? null);
   const [creatingDeck, setCreatingDeck] = useState(false);
@@ -79,12 +109,10 @@ export function StudyFlashcardsTab({
   const [cardFront, setCardFront] = useState('');
   const [cardBack, setCardBack] = useState('');
 
-  // Own-AI free deck paste modal
-  const [aiPasteOpen, setAiPasteOpen] = useState(false);
-  const [aiSourceTestId, setAiSourceTestId] = useState('');
-  const [aiRawPaste, setAiRawPaste] = useState('');
-  const [aiCopied, setAiCopied] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
+  // Unified Speedrun Pack Creator Modal (Self-AI 20-75+, Built-in Gemini + Photo, Quizlet/Bulk)
+  const [packCreatorOpen, setPackCreatorOpen] = useState(false);
+  const [packCreatorTab, setPackCreatorTab] = useState<PackCreatorInitialTab>('self-ai');
+  const [packCreatorDeckId, setPackCreatorDeckId] = useState<string | null>(null);
 
   // Active SM-2 drill state
   const [drillingDeckId, setDrillingDeckId] = useState<string | null>(null);
@@ -150,6 +178,50 @@ export function StudyFlashcardsTab({
         mistakeStatusFilter === 'all' ? true : m.status === mistakeStatusFilter,
       ),
     [mistakeLogs, mistakeStatusFilter],
+  );
+
+  // Speedrun Studio: resolve active source safely if deck was deleted
+  const effectiveStudioSourceId = useMemo<SpeedrunSourceId>(() => {
+    if (studioSourceId.startsWith('deck:')) {
+      const id = studioSourceId.slice(5);
+      if (decks.some((d) => d.id === id)) return studioSourceId;
+      if (decks[0]) return `deck:${decks[0].id}`;
+      return 'notes-terms';
+    }
+    if (studioSourceId.startsWith('exam:')) {
+      const id = studioSourceId.slice(5);
+      if (tests.some((t) => t.id === id)) return studioSourceId;
+      return decks[0] ? `deck:${decks[0].id}` : 'all-due';
+    }
+    return studioSourceId;
+  }, [studioSourceId, decks, tests]);
+
+  const assembledStudioPack = useMemo(
+    () =>
+      assembleSpeedrunMaterial({
+        sourceId: effectiveStudioSourceId,
+        todayYmd,
+        decks,
+        tests,
+        notes,
+        syllabi,
+        mistakeLogs,
+        lang,
+      }),
+    [effectiveStudioSourceId, todayYmd, decks, tests, notes, syllabi, mistakeLogs, lang],
+  );
+
+  const allDeckFallbackPool = useMemo<SpeedrunItem[]>(
+    () => decks.flatMap((d) => d.cards.map((c) => cardToSpeedrunItem(c, d))),
+    [decks],
+  );
+
+  const upcomingTests = useMemo(
+    () =>
+      tests
+        .filter((t) => t.date >= todayYmd)
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    [tests, todayYmd],
   );
 
   const handleCreateDeck = (e: FormEvent) => {
@@ -254,54 +326,39 @@ export function StudyFlashcardsTab({
     setFlipped(false);
   };
 
-  const handleCopyAiPrompt = () => {
-    const linked = tests.find((t) => t.id === aiSourceTestId);
-    const notesJoined = linked?.sharedNotes?.map((n) => n.text).join('\n') || linked?.description || '';
-    const prompt = buildOwnAiFlashcardsPrompt(
-      linked?.subject || selectedDeck?.subject || newDeckSubject,
-      linked?.title || selectedDeck?.title || '',
-      notesJoined,
-      lang,
-    );
-    void navigator.clipboard?.writeText(prompt);
-    setAiCopied(true);
-    window.setTimeout(() => setAiCopied(false), 2200);
-  };
+  const openPackCreator = useCallback(
+    (initialTab: PackCreatorInitialTab = 'self-ai', deckId: string | null = null) => {
+      setPackCreatorTab(initialTab);
+      setPackCreatorDeckId(deckId);
+      setPackCreatorOpen(true);
+    },
+    [],
+  );
 
-  const handleImportAiDeck = () => {
-    setAiError(null);
-    const linked = tests.find((t) => t.id === aiSourceTestId);
-    const parsed = parseOwnAiFlashcardsJson(
-      aiRawPaste,
-      todayYmd,
-      linked?.subject || selectedDeck?.subject || 'Szkoła',
-      linked?.title || selectedDeck?.title || tr(lang, 'Nowy zestaw', 'New Deck'),
-    );
-    if (!parsed || parsed.cards.length === 0) {
-      setAiError(
-        tr(
-          lang,
-          'Nie rozpoznano fiszek. Wklej JSON z czatu AI lub linie w formacie: Pytanie :: Odpowiedź.',
-          'Could not parse cards. Paste the JSON from your AI chat or use "Question :: Answer" lines.',
+  const handleMarkSpeedrunResult = useCallback(
+    (item: SpeedrunItem, mastered: boolean) => {
+      if (!item.deckId || !item.cardId) return;
+      onSaveDecks(
+        decks.map((d) =>
+          d.id === item.deckId
+            ? {
+                ...d,
+                cards: d.cards.map((c) => {
+                  if (c.id !== item.cardId) return c;
+                  const reviewed = applySm2Review(c, mastered ? 'good' : 'again', todayYmd);
+                  return {
+                    ...reviewed,
+                    masteryLevel: mastered ? 'mastered' : 'learning',
+                  };
+                }),
+                updatedAt: new Date().toISOString(),
+              }
+            : d,
         ),
       );
-      return;
-    }
-
-    const created: FlashcardDeck = {
-      id: `deck-${Date.now()}`,
-      title: parsed.title,
-      subject: parsed.subject,
-      linkedTestId: linked?.id,
-      cards: parsed.cards,
-      updatedAt: new Date().toISOString(),
-    };
-    onSaveDecks([created, ...decks]);
-    setSelectedDeckId(created.id);
-    setQuizDeckId(created.id);
-    setAiRawPaste('');
-    setAiPasteOpen(false);
-  };
+    },
+    [decks, onSaveDecks, todayYmd],
+  );
 
   // --- QUIZ LOGIC ---
   const startQuiz = (targetDeck?: FlashcardDeck) => {
@@ -569,13 +626,43 @@ export function StudyFlashcardsTab({
 
   return (
     <div className="space-y-5">
-      {/* 4-Mode Workspace Switcher: SM-2 Flashcards | Lightning Cram | Practice Quiz | Mistake Log */}
+      {/* Top Workspace Switcher: Speedrun Studio | Exam Sprint | Decks & SM-2 | Quiz & Blurting | Mistake Log */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label={tr(lang, 'Tryby powtórek', 'Recall modes')}
           className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 p-1 overflow-x-auto no-scrollbar max-w-full"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'studio'}
+            onClick={() => setMode('studio')}
+            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              mode === 'studio'
+                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+            }`}
+          >
+            <Rocket className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>{tr(lang, 'Speedrun Studio', 'Speedrun Studio')}</span>
+          </button>
+          {isStudyFeatureUnlocked('exam-cram-sprint') && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'sprint'}
+              onClick={() => setMode('sprint')}
+              className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                mode === 'sprint'
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>{tr(lang, 'Sprint przed sprawdzianem', 'Exam Sprint')}</span>
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -588,21 +675,7 @@ export function StudyFlashcardsTab({
             }`}
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
-            <span>{tr(lang, 'Fiszki SM-2', 'SM-2 Cards')}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'cram'}
-            onClick={() => setMode('cram')}
-            className={`min-h-[40px] px-3 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              mode === 'cram'
-                ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span>{tr(lang, 'Lightning Cram', 'Lightning Cram')}</span>
+            <span>{tr(lang, 'Zestawy i SM-2', 'Decks & SM-2')}</span>
           </button>
           <button
             type="button"
@@ -616,7 +689,7 @@ export function StudyFlashcardsTab({
             }`}
           >
             <Brain className="w-3.5 h-3.5 shrink-0" />
-            <span>{tr(lang, 'Tryb Quizu', 'Practice Quiz')}</span>
+            <span>{tr(lang, 'Quiz i Blurting', 'Quiz & Blurting')}</span>
           </button>
           <button
             type="button"
@@ -636,18 +709,267 @@ export function StudyFlashcardsTab({
             </span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            openPackCreator(
+              'self-ai',
+              effectiveStudioSourceId.startsWith('deck:')
+                ? effectiveStudioSourceId.slice(5)
+                : selectedDeck?.id ?? null,
+            )
+          }
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>{tr(lang, '+ Generuj / Importuj (20–75+)', '+ Generate / Import (20–75+)')}</span>
+        </button>
       </div>
 
-      {/* MODE: LIGHTNING CRAM */}
-      {mode === 'cram' && (
-        <LightningCramPanel
+      {/* MODE 0: SPEEDRUN LEARNING STUDIO */}
+      {mode === 'studio' && (
+        <div className="space-y-5">
+          {/* Unified Material Source Bar + 5-Mode Speedrun Picker */}
+          <section className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="speedrun-source-select"
+                    className="text-xs font-semibold text-slate-600 dark:text-zinc-400 shrink-0"
+                  >
+                    {tr(lang, 'Materiał do nauki:', 'Study material:')}
+                  </label>
+                  <select
+                    id="speedrun-source-select"
+                    value={effectiveStudioSourceId}
+                    onChange={(e) => setStudioSourceId(e.target.value as SpeedrunSourceId)}
+                    className="flex-1 min-w-[220px] max-w-md min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                  >
+                    {decks.length > 0 && (
+                      <optgroup label={tr(lang, 'Zestawy fiszek', 'Flashcard Decks')}>
+                        {decks.map((d) => (
+                          <option key={d.id} value={`deck:${d.id}`}>
+                            {d.subject}: {d.title} ({d.cards.length})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {upcomingTests.length > 0 && (
+                      <optgroup label={tr(lang, 'Nadchodzące sprawdziany (auto-pakiet)', 'Upcoming Exams (auto-pack)')}>
+                        {upcomingTests.map((t) => (
+                          <option key={t.id} value={`exam:${t.id}`}>
+                            {tr(lang, 'Sprawdzian', 'Exam')}: {t.subject} — {t.title} ({t.date})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={tr(lang, 'Inteligentne źródła', 'Smart Sources')}>
+                      <option value="all-due">
+                        {tr(lang, 'Wszystkie zaległe fiszki (SM-2)', 'All Due Cards (SM-2)')}
+                      </option>
+                      <option value="notes-terms">
+                        {tr(lang, 'Pojęcia z notatek z lekcji', 'Terms from Lesson Notes')}
+                      </option>
+                      <option value="mistakes">
+                        {tr(lang, 'Aktywny Zeszyt błędów', 'Active Mistake Log')}
+                      </option>
+                    </optgroup>
+                  </select>
+                </div>
+
+                {/* Unboxed mastery summary */}
+                <p className="text-xs text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
+                  <strong className="text-slate-900 dark:text-zinc-100">
+                    {assembledStudioPack.items.length}
+                  </strong>{' '}
+                  {tr(lang, 'pytań w puli', 'items in pool')} ·{' '}
+                  {tr(lang, 'Nowe', 'New')} {assembledStudioPack.mastery.newCount} ·{' '}
+                  {tr(lang, 'W trakcie', 'Learning')} {assembledStudioPack.mastery.learningCount} ·{' '}
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {tr(lang, 'Opanowane', 'Mastered')} {assembledStudioPack.mastery.masteredCount}
+                  </span>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPackCreator(
+                      'bulk',
+                      effectiveStudioSourceId.startsWith('deck:')
+                        ? effectiveStudioSourceId.slice(5)
+                        : null,
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:border-blue-500 whitespace-nowrap"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
+                  <span>{tr(lang, 'Wklej Quizlet / Listę', 'Paste Quizlet / List')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 5-Mode Speedrun Drill Picker */}
+            <div
+              role="tablist"
+              aria-label={tr(lang, 'Tryby speedrunu', 'Speedrun learning modes')}
+              className="grid grid-cols-2 sm:grid-cols-5 gap-2"
+            >
+              {(
+                [
+                  [
+                    'adaptive',
+                    'adaptive-learn',
+                    Brain,
+                    tr(lang, 'Adaptacyjny', 'Adaptive Learn'),
+                    tr(lang, 'Rundy do 100%', 'Mastery loop'),
+                  ],
+                  [
+                    'match',
+                    'match-grid',
+                    Grid2x2,
+                    tr(lang, 'Siatka Par', 'Rapid Match'),
+                    tr(lang, '4×3 / 4×4 na czas', 'Timed grid'),
+                  ],
+                  [
+                    'blitz',
+                    'cloze-tf-blitz',
+                    TextCursorInput,
+                    tr(lang, 'Luki i P/F', 'Cloze & T/F'),
+                    tr(lang, 'Pułapki i luki', 'Traps & blanks'),
+                  ],
+                  [
+                    'cram',
+                    'lightning-cram',
+                    Zap,
+                    tr(lang, 'Lightning Cram', 'Lightning Cram'),
+                    tr(lang, '60s/90s combo', '60s/90s combo'),
+                  ],
+                  [
+                    'oral',
+                    'audio-oral-drill',
+                    Headphones,
+                    tr(lang, 'Trening Audio', 'Audio Oral'),
+                    tr(lang, 'Lektor na głos', 'Hands-free TTS'),
+                  ],
+                ] as Array<[StudioDrillMode, StudyFeatureId, typeof Brain, string, string]>
+              )
+                .filter(([, featureId]) => isStudyFeatureUnlocked(featureId))
+                .map(([id, , Icon, label, sub]) => {
+                  const active = studioMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setStudioMode(id)}
+                      className={`min-h-[54px] px-3 py-2 rounded-xl border text-left transition-colors flex items-center gap-2.5 ${
+                        active
+                          ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40 text-slate-900 dark:text-zinc-50'
+                          : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 text-slate-700 dark:text-zinc-300 hover:border-blue-500/60'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-400 dark:text-zinc-500'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">{label}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                          {sub}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          </section>
+
+          {/* Active Speedrun Studio Drill Panel */}
+          {studioMode === 'adaptive' && (
+            <AdaptiveLearnPanel
+              key={`adaptive-${effectiveStudioSourceId}`}
+              lang={lang}
+              sourceLabel={assembledStudioPack.sourceLabel}
+              items={assembledStudioPack.items}
+              fallbackPool={allDeckFallbackPool}
+              mistakeLogs={mistakeLogs}
+              onSaveMistakeLogs={onSaveMistakeLogs}
+              onMarkItemResult={handleMarkSpeedrunResult}
+              onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+            />
+          )}
+
+          {studioMode === 'match' && (
+            <RapidMatchGridPanel
+              key={`match-${effectiveStudioSourceId}`}
+              lang={lang}
+              sourceKey={effectiveStudioSourceId}
+              sourceLabel={assembledStudioPack.sourceLabel}
+              items={assembledStudioPack.items}
+              onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+            />
+          )}
+
+          {studioMode === 'blitz' && (
+            <ClozeTrueFalseBlitzPanel
+              key={`blitz-${effectiveStudioSourceId}`}
+              lang={lang}
+              sourceLabel={assembledStudioPack.sourceLabel}
+              items={assembledStudioPack.items}
+              fallbackPool={allDeckFallbackPool}
+              mistakeLogs={mistakeLogs}
+              onSaveMistakeLogs={onSaveMistakeLogs}
+              onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+            />
+          )}
+
+          {studioMode === 'cram' && (
+            <LightningCramPanel
+              lang={lang}
+              todayYmd={todayYmd}
+              decks={decks}
+              tests={tests}
+              notes={notes}
+              mistakeLogs={mistakeLogs}
+              onSaveMistakeLogs={onSaveMistakeLogs}
+            />
+          )}
+
+          {studioMode === 'oral' && (
+            <AudioOralDrillPanel
+              key={`oral-${effectiveStudioSourceId}`}
+              lang={lang}
+              sourceLabel={assembledStudioPack.sourceLabel}
+              items={assembledStudioPack.items}
+              onMarkItemResult={handleMarkSpeedrunResult}
+              onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* MODE: NIGHT-BEFORE EXAM CRAM SPRINT */}
+      {mode === 'sprint' && (
+        <ExamCramSprintPanel
           lang={lang}
           todayYmd={todayYmd}
-          decks={decks}
           tests={tests}
+          decks={decks}
           notes={notes}
+          syllabi={syllabi}
           mistakeLogs={mistakeLogs}
+          fallbackPool={allDeckFallbackPool}
           onSaveMistakeLogs={onSaveMistakeLogs}
+          onMarkItemResult={handleMarkSpeedrunResult}
+          onOpenPackCreatorForTest={() => openPackCreator('self-ai', null)}
         />
       )}
 
@@ -665,14 +987,22 @@ export function StudyFlashcardsTab({
                   {tr(lang, 'Powtórki SM-2 działają całkowicie offline', 'SM-2 spaced repetition, 100% offline')}
                 </p>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAiPasteOpen((v) => !v)}
+                  onClick={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
                   className="inline-flex items-center gap-1.5 min-h-[38px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap"
                 >
                   <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>{tr(lang, 'Własne AI', 'Own-AI')}</span>
+                  <span>{tr(lang, 'AI (20–75+)', 'AI (20–75+)')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPackCreator('bulk', selectedDeck?.id ?? null)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
+                  <span>{tr(lang, 'Quizlet', 'Quizlet')}</span>
                 </button>
                 <button
                   type="button"
@@ -684,67 +1014,6 @@ export function StudyFlashcardsTab({
                 </button>
               </div>
             </div>
-
-            {aiPasteOpen && (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 dark:text-zinc-100">
-                    {tr(lang, 'Stwórz fiszki za 0 zł (Własne AI / tekst)', 'Generate Deck Free (Own-AI or Text)')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAiPasteOpen(false)}
-                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-                <select
-                  value={aiSourceTestId}
-                  onChange={(e) => setAiSourceTestId(e.target.value)}
-                  className="w-full min-h-[42px] px-3 text-xs bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl"
-                >
-                  <option value="">{tr(lang, 'Opcjonalnie powiąż ze sprawdzianem...', 'Optionally link to an exam...')}</option>
-                  {tests.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.subject}: {t.title} ({t.date})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleCopyAiPrompt}
-                  className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-3 text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl"
-                >
-                  {aiCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>
-                    {aiCopied
-                      ? tr(lang, 'Skopiowano prompt — wklej do ChatGPT / Gemini', 'Prompt copied — paste into ChatGPT / Gemini')
-                      : tr(lang, '1. Kopiuj gotowy prompt AI', '1. Copy ready-made AI prompt')}
-                  </span>
-                </button>
-                <textarea
-                  rows={4}
-                  value={aiRawPaste}
-                  onChange={(e) => setAiRawPaste(e.target.value)}
-                  placeholder={tr(
-                    lang,
-                    '2. Wklej odpowiedź JSON z AI lub własne linie „Pytanie :: Odpowiedź”...',
-                    '2. Paste AI JSON response or "Question :: Answer" lines...',
-                  )}
-                  className="w-full px-3 py-2 text-xs bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-none focus:border-blue-500"
-                />
-                {aiError && <p className="text-xs text-rose-600 dark:text-rose-400">{aiError}</p>}
-                <button
-                  type="button"
-                  onClick={handleImportAiDeck}
-                  disabled={!aiRawPaste.trim()}
-                  className="w-full min-h-[42px] text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 rounded-xl"
-                >
-                  {tr(lang, 'Utwórz zestaw fiszek', 'Create Flashcard Deck')}
-                </button>
-              </div>
-            )}
 
             {creatingDeck && (
               <form
@@ -889,13 +1158,21 @@ export function StudyFlashcardsTab({
                       type="button"
                       disabled={selectedDeck.cards.length === 0}
                       onClick={() => {
-                        setMode('quiz');
-                        startQuiz(selectedDeck);
+                        setStudioSourceId(`deck:${selectedDeck.id}`);
+                        setMode('studio');
                       }}
                       className="inline-flex items-center gap-1.5 min-h-[42px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 disabled:opacity-40 rounded-xl whitespace-nowrap"
                     >
-                      <Brain className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                      <span>{tr(lang, 'Quiz', 'Quiz')}</span>
+                      <Rocket className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>{tr(lang, 'Speedrun', 'Speedrun')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openPackCreator('self-ai', selectedDeck.id)}
+                      className="inline-flex items-center gap-1.5 min-h-[42px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>{tr(lang, '+ Dogeneruj', '+ Stack AI')}</span>
                     </button>
                     <button
                       type="button"
@@ -1617,6 +1894,30 @@ export function StudyFlashcardsTab({
             </>
           )}
         </section>
+      )}
+
+      {/* Unified Speedrun Pack Creator Modal */}
+      {packCreatorOpen && (
+        <SpeedrunPackCreatorModal
+          lang={lang}
+          todayYmd={todayYmd}
+          isOpen={packCreatorOpen}
+          initialTab={packCreatorTab}
+          initialDeckId={packCreatorDeckId}
+          subjects={subjects}
+          decks={decks}
+          tests={tests}
+          notes={notes}
+          syllabi={syllabi}
+          ownerAiToken={ownerAiToken}
+          onSaveDecks={onSaveDecks}
+          onSelectDeck={(deckId) => {
+            setSelectedDeckId(deckId);
+            setQuizDeckId(deckId);
+            setStudioSourceId(`deck:${deckId}`);
+          }}
+          onClose={() => setPackCreatorOpen(false)}
+        />
       )}
     </div>
   );

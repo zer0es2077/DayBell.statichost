@@ -593,6 +593,9 @@ export interface MessageConvertDraft {
 
 export type Sm2Rating = 'again' | 'hard' | 'good' | 'easy';
 
+export type CardDifficulty = 'easy' | 'medium' | 'hard';
+export type CardMasteryState = 'new' | 'learning' | 'mastered';
+
 export interface FlashcardItem {
   id: string;
   front: string;
@@ -601,6 +604,16 @@ export interface FlashcardItem {
   intervalDays: number; // 0 for new
   repetitions: number;
   nextReviewDate: string; // YYYY-MM-DD
+  // Optional enriched speedrun quiz metadata (populated by Self-AI Mega-Pool or Gemini)
+  distractors?: string[];
+  cloze?: string; // Sentence containing {{answer}} blank
+  tfStatement?: string;
+  tfIsTrue?: boolean;
+  hint?: string;
+  explanation?: string;
+  difficulty?: CardDifficulty;
+  topic?: string;
+  masteryLevel?: CardMasteryState;
 }
 
 export interface FlashcardDeck {

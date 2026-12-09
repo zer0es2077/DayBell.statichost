@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   analyzeMessagesAndPacking,
+  generateSpeedrunQuizPack,
   generateStudyPlan,
   importFromScreenshot,
   parseNaturalCommand,
@@ -821,6 +822,81 @@ async function startServer() {
     try {
       const studyPlan = await generateStudyPlan({ test, today, leadDays, dailyStudyMinutes });
       res.json({ studyPlan });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // AI speedrun quiz pack generator (notes, syllabus, or worksheet photo -> rich deck)
+  app.post('/api/ai/generate-quiz-pack', async (req, res) => {
+    const body = req.body as {
+      subject?: unknown;
+      topic?: unknown;
+      notesText?: unknown;
+      count?: unknown;
+      difficulty?: unknown;
+      lang?: unknown;
+      today?: unknown;
+      existingFronts?: unknown;
+      imageBase64?: unknown;
+      imageMimeType?: unknown;
+    };
+
+    const subject = typeof body?.subject === 'string' ? body.subject.trim().slice(0, 120) : '';
+    const topic = typeof body?.topic === 'string' ? body.topic.trim().slice(0, 180) : '';
+    const notesText = typeof body?.notesText === 'string' ? body.notesText.trim().slice(0, 14000) : '';
+    const count =
+      typeof body?.count === 'number' && Number.isFinite(body.count)
+        ? Math.max(10, Math.min(40, Math.round(body.count)))
+        : 20;
+    const difficulty =
+      body?.difficulty === 'basics' || body?.difficulty === 'boss' ? body.difficulty : 'standard';
+    const lang = body?.lang === 'en' ? 'en' : 'pl';
+    const today = sanitizeDate(body?.today, new Date().toISOString().slice(0, 10));
+    const existingFronts = Array.isArray(body?.existingFronts)
+      ? body.existingFronts.filter((x): x is string => typeof x === 'string').slice(0, 40)
+      : [];
+
+    let imageBase64: string | undefined;
+    let imageMimeType: string | undefined;
+    if (typeof body?.imageBase64 === 'string' && body.imageBase64.trim()) {
+      const mime = typeof body?.imageMimeType === 'string' ? body.imageMimeType.trim() : '';
+      if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+        res.status(400).json({ error: 'Only PNG, JPEG, or WebP images are supported.' });
+        return;
+      }
+      const cleanB64 = body.imageBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      const approxBytes = Math.ceil((cleanB64.length * 3) / 4);
+      if (approxBytes > MAX_IMAGE_BYTES) {
+        res.status(400).json({ error: 'Image is too large (max 5 MB).' });
+        return;
+      }
+      imageBase64 = cleanB64;
+      imageMimeType = mime;
+    }
+
+    if (!topic && !notesText && !imageBase64) {
+      res
+        .status(400)
+        .json({ error: 'Enter a topic, paste notes, or attach a worksheet photo to generate a pack.' });
+      return;
+    }
+
+    try {
+      const pack = await generateSpeedrunQuizPack({
+        subject,
+        topic,
+        notesText,
+        count,
+        difficulty,
+        lang,
+        today,
+        existingFronts,
+        imageBase64,
+        imageMimeType,
+      });
+      res.json({ pack });
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });

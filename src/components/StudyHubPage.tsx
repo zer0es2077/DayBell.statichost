@@ -110,6 +110,7 @@ interface StudyHubPageProps {
     linkedTestId?: string,
   ) => void;
   onOpenPasteDrop?: () => void;
+  ownerAiToken?: string | null;
 }
 
 export function StudyHubPage({
@@ -166,6 +167,7 @@ export function StudyHubPage({
   onSaveOralTrackers,
   onCreateFlashcardsFromNote,
   onOpenPasteDrop,
+  ownerAiToken = null,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -268,6 +270,8 @@ export function StudyHubPage({
           subjects={uniqueSubjects}
           mistakeLogs={mistakeLogs}
           notes={subjectNotes}
+          syllabi={examSyllabi}
+          ownerAiToken={ownerAiToken}
           onSaveDecks={onSaveDecks}
           onSaveMistakeLogs={onSaveMistakeLogs}
           onSharePack={onSharePack}
