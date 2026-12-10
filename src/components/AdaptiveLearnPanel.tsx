@@ -13,20 +13,30 @@ import type { AppLanguage, MistakeLogEntry } from '../types';
 import { tr } from '../utils/i18n';
 import {
   buildSmartMcOptions,
+  clearQuizCheckpoint,
+  evaluateSpeedrunTypedAnswer,
+  formatCheckpointAge,
+  loadQuizCheckpoint,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
+  saveQuizCheckpoint,
   shuffleList,
+  type SavedQuizCheckpoint,
   type SpeedrunItem,
 } from '../utils/speedrunEngines';
-import { evaluateTypedAnswer } from '../utils/studentOsEngines';
 
 interface AdaptiveLearnPanelProps {
   lang: AppLanguage;
+  sourceKey?: string;
   sourceLabel: string;
   items: SpeedrunItem[];
   fallbackPool: SpeedrunItem[];
   mistakeLogs: MistakeLogEntry[];
+  strictTyping?: boolean;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
   onMarkItemResult?: (item: SpeedrunItem, mastered: boolean) => void;
   onOpenPackCreator?: () => void;
+  onStatsChange?: () => void;
 }
 
 type LearnStage = 'mc' | 'recall';
@@ -37,15 +47,32 @@ interface QueueEntry {
   missedOnce: boolean;
 }
 
+interface AdaptiveCheckpointPayload {
+  chunkSize: 6 | 10 | 20;
+  phase: 'active' | 'round-clear';
+  allSessionItems: SpeedrunItem[];
+  chunkStartIdx: number;
+  queue: QueueEntry[];
+  masteredIds: string[];
+  missedIds: string[];
+  streak: number;
+  bestStreak: number;
+  answeredCount: number;
+  correctCount: number;
+}
+
 export function AdaptiveLearnPanel({
   lang,
+  sourceKey = 'default',
   sourceLabel,
   items,
   fallbackPool,
   mistakeLogs,
+  strictTyping = false,
   onSaveMistakeLogs,
   onMarkItemResult,
   onOpenPackCreator,
+  onStatsChange,
 }: AdaptiveLearnPanelProps) {
   const [chunkSize, setChunkSize] = useState<6 | 10 | 20>(6);
   const [phase, setPhase] = useState<'setup' | 'active' | 'round-clear' | 'done'>('setup');
@@ -54,6 +81,12 @@ export function AdaptiveLearnPanel({
   const [queue, setQueue] = useState<QueueEntry[]>([]);
   const [masteredIds, setMasteredIds] = useState<Set<string>>(new Set());
   const [missedIds, setMissedIds] = useState<Set<string>>(new Set());
+  const [answeredCount, setAnsweredCount] = useState(0);
+  const [correctCount, setCorrectCount] = useState(0);
+  const [savedCheckpoint, setSavedCheckpoint] =
+    useState<SavedQuizCheckpoint<AdaptiveCheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<AdaptiveCheckpointPayload>('adaptive'),
+    );
 
   // Active card UI state
   const [selectedMcIdx, setSelectedMcIdx] = useState<number | null>(null);
@@ -98,6 +131,8 @@ export function AdaptiveLearnPanel({
 
   const handleStart = () => {
     if (items.length === 0) return;
+    clearQuizCheckpoint('adaptive');
+    setSavedCheckpoint(null);
     // Prioritize new & learning items before already mastered ones
     const ordered = [
       ...shuffleList(items.filter((i) => i.masteryLevel !== 'mastered')),
@@ -106,11 +141,83 @@ export function AdaptiveLearnPanel({
     setAllSessionItems(ordered);
     setMasteredIds(new Set());
     setMissedIds(new Set());
+    setAnsweredCount(0);
+    setCorrectCount(0);
     setStreak(0);
     setBestStreak(0);
     setSavedMistakes(false);
     startChunk(ordered, 0, chunkSize);
   };
+
+  const handleResumeCheckpoint = () => {
+    if (!savedCheckpoint) return;
+    const p = savedCheckpoint.payload;
+    setChunkSize(p.chunkSize);
+    setAllSessionItems(p.allSessionItems);
+    setChunkStartIdx(p.chunkStartIdx);
+    setQueue(p.queue);
+    setMasteredIds(new Set(p.masteredIds));
+    setMissedIds(new Set(p.missedIds));
+    setStreak(p.streak);
+    setBestStreak(p.bestStreak);
+    setAnsweredCount(p.answeredCount);
+    setCorrectCount(p.correctCount);
+    setSavedMistakes(false);
+    resetCardUi();
+    setPhase(p.phase);
+  };
+
+  const handleDiscardCheckpoint = () => {
+    clearQuizCheckpoint('adaptive');
+    setSavedCheckpoint(null);
+  };
+
+  // Auto-save active session checkpoint on every state change
+  useEffect(() => {
+    if ((phase === 'active' || phase === 'round-clear') && allSessionItems.length > 0) {
+      const accuracyPct =
+        answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : undefined;
+      saveQuizCheckpoint<AdaptiveCheckpointPayload>({
+        mode: 'adaptive',
+        sourceKey,
+        sourceLabel,
+        progressLabel: tr(
+          lang,
+          `Opanowano ${masteredIds.size}/${allSessionItems.length}`,
+          `Mastered ${masteredIds.size}/${allSessionItems.length}`,
+        ),
+        accuracyPct,
+        payload: {
+          chunkSize,
+          phase,
+          allSessionItems,
+          chunkStartIdx,
+          queue,
+          masteredIds: Array.from(masteredIds),
+          missedIds: Array.from(missedIds),
+          streak,
+          bestStreak,
+          answeredCount,
+          correctCount,
+        },
+      });
+    }
+  }, [
+    phase,
+    allSessionItems,
+    chunkSize,
+    chunkStartIdx,
+    queue,
+    masteredIds,
+    missedIds,
+    streak,
+    bestStreak,
+    answeredCount,
+    correctCount,
+    sourceKey,
+    sourceLabel,
+    lang,
+  ]);
 
   const resetCardUi = () => {
     setSelectedMcIdx(null);
@@ -124,10 +231,15 @@ export function AdaptiveLearnPanel({
     (isRight: boolean) => {
       if (!currentEntry) return;
       const rest = queue.slice(1);
-      let nextQueue: QueueEntry[] = [...rest];
+      const nextQueue: QueueEntry[] = [...rest];
+
+      const nextStreak = isRight ? streak + 1 : 0;
+      setAnsweredCount((c) => c + 1);
+      if (isRight) setCorrectCount((c) => c + 1);
+      recordSpeedrunAnswer(isRight, nextStreak);
+      onStatsChange?.();
 
       if (isRight) {
-        const nextStreak = streak + 1;
         setStreak(nextStreak);
         setBestStreak((prev) => Math.max(prev, nextStreak));
 
@@ -170,6 +282,10 @@ export function AdaptiveLearnPanel({
         const nextStart = chunkStartIdx + chunkSize;
         if (nextStart >= allSessionItems.length) {
           setQueue([]);
+          clearQuizCheckpoint('adaptive');
+          setSavedCheckpoint(null);
+          recordSpeedrunSessionComplete();
+          onStatsChange?.();
           setPhase('done');
         } else {
           setQueue([]);
@@ -187,6 +303,7 @@ export function AdaptiveLearnPanel({
       chunkSize,
       allSessionItems.length,
       onMarkItemResult,
+      onStatsChange,
     ],
   );
 
@@ -206,13 +323,13 @@ export function AdaptiveLearnPanel({
 
   const handleSubmitTyped = useCallback(() => {
     if (!currentEntry || revealed) return;
-    const correct = evaluateTypedAnswer(typedValue, currentEntry.item.back);
+    const correct = evaluateSpeedrunTypedAnswer(typedValue, currentEntry.item.back, strictTyping);
     setRevealed(true);
     setWasCorrect(correct);
     if (correct) {
       window.setTimeout(() => advanceQueue(true), 520);
     }
-  }, [currentEntry, revealed, typedValue, advanceQueue]);
+  }, [currentEntry, revealed, typedValue, strictTyping, advanceQueue]);
 
   const handleOverrideCorrect = useCallback(() => {
     if (!revealed || wasCorrect) return;
@@ -299,7 +416,7 @@ export function AdaptiveLearnPanel({
     setSavedMistakes(true);
   };
 
-  if (items.length < 2) {
+  if (items.length < 2 && phase === 'setup' && !savedCheckpoint) {
     return (
       <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-6 text-center space-y-3">
         <Brain className="w-7 h-7 text-slate-400 dark:text-zinc-500 mx-auto" />
@@ -334,6 +451,39 @@ export function AdaptiveLearnPanel({
   if (phase === 'setup') {
     return (
       <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-5">
+        {savedCheckpoint && (
+          <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                {tr(lang, 'Zapisana sesja w toku', 'Saved session in progress')} ·{' '}
+                <span className="font-semibold">{savedCheckpoint.sourceLabel}</span>
+              </div>
+              <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                {savedCheckpoint.progressLabel}
+                {savedCheckpoint.accuracyPct !== undefined ? ` · ${savedCheckpoint.accuracyPct}%` : ''}
+                {` · ${formatCheckpointAge(savedCheckpoint.savedAt, lang)}`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDiscardCheckpoint}
+                className="px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+              >
+                {tr(lang, 'Od nowa', 'Start Fresh')}
+              </button>
+              <button
+                type="button"
+                onClick={handleResumeCheckpoint}
+                className="px-4 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Wznów', 'Resume')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1">
           <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50">
             {tr(lang, 'Adaptacyjny Speedrun Mistrzostwa', 'Adaptive Mastery Loop')}
@@ -379,8 +529,9 @@ export function AdaptiveLearnPanel({
 
         <button
           type="button"
+          disabled={items.length < 2}
           onClick={handleStart}
-          className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold transition-colors"
+          className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-bold transition-colors"
         >
           <Play className="w-4 h-4" />
           <span>{tr(lang, 'Rozpocznij Adaptacyjny Speedrun', 'Start Adaptive Learn')}</span>
@@ -415,10 +566,13 @@ export function AdaptiveLearnPanel({
         <div className="flex items-center justify-center gap-2.5 pt-1">
           <button
             type="button"
-            onClick={() => setPhase('setup')}
+            onClick={() => {
+              setSavedCheckpoint(loadQuizCheckpoint<AdaptiveCheckpointPayload>('adaptive'));
+              setPhase('setup');
+            }}
             className="px-4 min-h-[42px] text-xs font-semibold text-slate-600 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800 rounded-xl"
           >
-            {tr(lang, 'Zakończ', 'Stop Here')}
+            {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
           </button>
           <button
             type="button"
@@ -511,10 +665,13 @@ export function AdaptiveLearnPanel({
           </div>
           <button
             type="button"
-            onClick={() => setPhase('setup')}
+            onClick={() => {
+              setSavedCheckpoint(loadQuizCheckpoint<AdaptiveCheckpointPayload>('adaptive'));
+              setPhase('setup');
+            }}
             className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            {tr(lang, 'Przerwij', 'Exit')}
+            {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
           </button>
         </div>
         <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">

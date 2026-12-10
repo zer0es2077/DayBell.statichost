@@ -4,6 +4,8 @@ import type { AppLanguage } from '../types';
 import { tr } from '../utils/i18n';
 import {
   loadMatchBestMs,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
   saveMatchBestMs,
   shuffleList,
   type SpeedrunItem,
@@ -14,7 +16,9 @@ interface RapidMatchGridPanelProps {
   sourceKey: string;
   sourceLabel: string;
   items: SpeedrunItem[];
+  calmNoTimer?: boolean;
   onOpenPackCreator?: () => void;
+  onStatsChange?: () => void;
 }
 
 interface MatchTile {
@@ -33,7 +37,9 @@ export function RapidMatchGridPanel({
   sourceKey,
   sourceLabel,
   items,
+  calmNoTimer = false,
   onOpenPackCreator,
+  onStatsChange,
 }: RapidMatchGridPanelProps) {
   const [pairTarget, setPairTarget] = useState<6 | 8>(6);
   const [phase, setPhase] = useState<'setup' | 'playing' | 'finished'>('setup');
@@ -72,7 +78,7 @@ export function RapidMatchGridPanel({
   useEffect(() => () => stopTimer(), []);
 
   useEffect(() => {
-    if (phase !== 'playing') return;
+    if (phase !== 'playing' || calmNoTimer) return;
     const tick = () => {
       if (startedAtRef.current !== null) {
         setElapsedMs(performance.now() - startedAtRef.current);
@@ -83,7 +89,7 @@ export function RapidMatchGridPanel({
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [phase]);
+  }, [phase, calmNoTimer]);
 
   const startRound = (targetPairs: number = effectivePairs) => {
     stopTimer();
@@ -141,21 +147,33 @@ export function RapidMatchGridPanel({
       nextMatched.add(tile.pairId);
       setMatchedPairIds(nextMatched);
       setSelectedTileId(null);
+      recordSpeedrunAnswer(true);
+      onStatsChange?.();
 
       if (nextMatched.size === tiles.length / 2) {
         const rawEnd = startedAtRef.current ? performance.now() - startedAtRef.current : elapsedMs;
-        const total = Math.round(rawEnd + penaltyMs);
+        const total = Math.round(rawEnd + (calmNoTimer ? 0 : penaltyMs));
         stopTimer();
         setElapsedMs(rawEnd);
-        const beatRecord = saveMatchBestMs(recordKey, total);
-        setIsNewBest(beatRecord);
+        if (!calmNoTimer) {
+          const beatRecord = saveMatchBestMs(recordKey, total);
+          setIsNewBest(beatRecord);
+        } else {
+          setIsNewBest(false);
+        }
+        recordSpeedrunSessionComplete();
+        onStatsChange?.();
         setPhase('finished');
       }
     } else {
       setWrongTileIds([first.tileId, tile.tileId]);
       setSelectedTileId(null);
       setMistakes((m) => m + 1);
-      setPenaltyMs((p) => p + 1500);
+      recordSpeedrunAnswer(false);
+      onStatsChange?.();
+      if (!calmNoTimer) {
+        setPenaltyMs((p) => p + 1500);
+      }
       wrongTimerRef.current = window.setTimeout(() => {
         setWrongTileIds(null);
       }, 360);
@@ -198,14 +216,22 @@ export function RapidMatchGridPanel({
       <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-5">
         <div className="space-y-1">
           <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50">
-            {tr(lang, 'Siatka Dopasowań na czas', 'Rapid Match Grid Speedrun')}
+            {calmNoTimer
+              ? tr(lang, 'Siatka Dopasowań (tryb bez presji czasu)', 'Match Grid (Calm No-Timer Mode)')
+              : tr(lang, 'Siatka Dopasowań na czas', 'Rapid Match Grid Speedrun')}
           </h3>
           <p className="text-xs text-slate-500 dark:text-zinc-400">
-            {tr(
-              lang,
-              'Połącz wszystkie pary pytań i odpowiedzi jak najszybciej. Każda pomyłka dolicza +1.5s kary.',
-              'Clear every matching term and answer as fast as you can. Each mismatch adds a +1.5s penalty.',
-            )}
+            {calmNoTimer
+              ? tr(
+                  lang,
+                  'Połącz wszystkie pary pytań i odpowiedzi we własnym tempie — stoper i kary czasowe są wyłączone.',
+                  'Match every question and answer pair at your own pace — stopwatch and time penalties are turned off.',
+                )
+              : tr(
+                  lang,
+                  'Połącz wszystkie pary pytań i odpowiedzi jak najszybciej. Każda pomyłka dolicza +1.5s kary.',
+                  'Clear every matching term and answer as fast as you can. Each mismatch adds a +1.5s penalty.',
+                )}
           </p>
         </div>
 
@@ -243,7 +269,7 @@ export function RapidMatchGridPanel({
 
           <div className="text-xs text-slate-500 dark:text-zinc-400 sm:text-right font-mono tabular-nums">
             <div>{sourceLabel}</div>
-            {personalBestMs !== null && (
+            {!calmNoTimer && personalBestMs !== null && (
               <div className="text-emerald-600 dark:text-emerald-400 font-semibold">
                 {tr(lang, 'Twój rekord:', 'Personal Best:')} {formatSec(personalBestMs)}
               </div>
@@ -257,7 +283,11 @@ export function RapidMatchGridPanel({
           className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold transition-colors"
         >
           <Play className="w-4 h-4" />
-          <span>{tr(lang, 'Start stopera', 'Start Stopwatch')}</span>
+          <span>
+            {calmNoTimer
+              ? tr(lang, 'Start planszy', 'Start Matching')
+              : tr(lang, 'Start stopera', 'Start Stopwatch')}
+          </span>
         </button>
       </div>
     );
@@ -273,25 +303,33 @@ export function RapidMatchGridPanel({
           }`}
         />
         <div className="space-y-1">
-          <div className="font-mono text-3xl font-extrabold tabular-nums text-slate-900 dark:text-zinc-50">
-            {formatSec(totalDisplayMs)}
-          </div>
-          <div className="text-xs font-semibold text-slate-600 dark:text-zinc-300">
-            {isNewBest
-              ? tr(lang, 'Nowy rekord życiowy!', 'New Personal Best!')
-              : deltaMs !== null
-                ? tr(
-                    lang,
-                    `+${formatSec(Math.max(0, deltaMs))} do rekordu (${formatSec(personalBestMs!)})`,
-                    `+${formatSec(Math.max(0, deltaMs))} behind PB (${formatSec(personalBestMs!)})`,
-                  )
-                : tr(lang, 'Plansza wyczyszczona!', 'Board cleared!')}
-          </div>
+          {calmNoTimer ? (
+            <div className="text-xl font-extrabold text-slate-900 dark:text-zinc-50">
+              {tr(lang, 'Plansza wyczyszczona!', 'Board cleared!')}
+            </div>
+          ) : (
+            <>
+              <div className="font-mono text-3xl font-extrabold tabular-nums text-slate-900 dark:text-zinc-50">
+                {formatSec(totalDisplayMs)}
+              </div>
+              <div className="text-xs font-semibold text-slate-600 dark:text-zinc-300">
+                {isNewBest
+                  ? tr(lang, 'Nowy rekord życiowy!', 'New Personal Best!')
+                  : deltaMs !== null
+                    ? tr(
+                        lang,
+                        `+${formatSec(Math.max(0, deltaMs))} do rekordu (${formatSec(personalBestMs!)})`,
+                        `+${formatSec(Math.max(0, deltaMs))} behind PB (${formatSec(personalBestMs!)})`,
+                      )
+                    : tr(lang, 'Plansza wyczyszczona!', 'Board cleared!')}
+              </div>
+            </>
+          )}
           <p className="text-xs text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
             {tr(
               lang,
-              `Pary: ${tiles.length / 2} · Pomyłki: ${mistakes}${penaltyMs > 0 ? ` (+${formatSec(penaltyMs)} kary)` : ''}`,
-              `Pairs: ${tiles.length / 2} · Mistakes: ${mistakes}${penaltyMs > 0 ? ` (+${formatSec(penaltyMs)} penalty)` : ''}`,
+              `Pary: ${tiles.length / 2} · Pomyłki: ${mistakes}${!calmNoTimer && penaltyMs > 0 ? ` (+${formatSec(penaltyMs)} kary)` : ''}`,
+              `Pairs: ${tiles.length / 2} · Mistakes: ${mistakes}${!calmNoTimer && penaltyMs > 0 ? ` (+${formatSec(penaltyMs)} penalty)` : ''}`,
             )}
           </p>
         </div>
@@ -322,22 +360,30 @@ export function RapidMatchGridPanel({
       {/* Live Speedrun Bar */}
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 font-mono tabular-nums">
-          <Timer className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-          <span className="text-base font-bold text-slate-900 dark:text-zinc-50">
-            {formatSec(totalDisplayMs)}
-          </span>
-          {penaltyMs > 0 && (
-            <span className="text-rose-600 dark:text-rose-400 font-semibold">
-              +{formatSec(penaltyMs)}
+          {!calmNoTimer ? (
+            <>
+              <Timer className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="text-base font-bold text-slate-900 dark:text-zinc-50">
+                {formatSec(totalDisplayMs)}
+              </span>
+              {penaltyMs > 0 && (
+                <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                  +{formatSec(penaltyMs)}
+                </span>
+              )}
+              <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
+            </>
+          ) : (
+            <span className="font-sans font-semibold text-slate-700 dark:text-zinc-300">
+              {tr(lang, 'Bez timera', 'Calm mode')} ·
             </span>
           )}
-          <span aria-hidden="true" className="text-slate-300 dark:text-zinc-700">·</span>
           <span className="text-slate-500 dark:text-zinc-400">
             {matchedPairIds.size}/{tiles.length / 2}
           </span>
         </div>
         <div className="flex items-center gap-3">
-          {personalBestMs !== null && (
+          {!calmNoTimer && personalBestMs !== null && (
             <span className="hidden sm:inline font-mono text-xs tabular-nums text-slate-500 dark:text-zinc-400">
               PB {formatSec(personalBestMs)}
             </span>

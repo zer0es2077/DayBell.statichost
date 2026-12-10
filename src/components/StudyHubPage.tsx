@@ -29,6 +29,7 @@ import type {
   PolishVoivodeship,
   SchoolTest,
   SharedPackPayload,
+  SpeedrunLaunchRequest,
   SubjectNote,
   WeeklyReviewEntry,
 } from '../types';
@@ -111,6 +112,9 @@ interface StudyHubPageProps {
   ) => void;
   onOpenPasteDrop?: () => void;
   ownerAiToken?: string | null;
+  speedrunLaunchRequest?: SpeedrunLaunchRequest | null;
+  onConsumeSpeedrunLaunch?: () => void;
+  onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
 }
 
 export function StudyHubPage({
@@ -168,6 +172,9 @@ export function StudyHubPage({
   onCreateFlashcardsFromNote,
   onOpenPasteDrop,
   ownerAiToken = null,
+  speedrunLaunchRequest = null,
+  onConsumeSpeedrunLaunch,
+  onLaunchSpeedrun,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -272,6 +279,8 @@ export function StudyHubPage({
           notes={subjectNotes}
           syllabi={examSyllabi}
           ownerAiToken={ownerAiToken}
+          launchRequest={speedrunLaunchRequest}
+          onConsumeLaunchRequest={onConsumeSpeedrunLaunch}
           onSaveDecks={onSaveDecks}
           onSaveMistakeLogs={onSaveMistakeLogs}
           onSharePack={onSharePack}
@@ -293,6 +302,7 @@ export function StudyHubPage({
           onSaveCustomFormulas={onSaveCustomFormulas}
           onSaveBookmarkedFormulas={onSaveBookmarkedFormulas}
           onLaunchFocus={onLaunchFocus}
+          onLaunchSpeedrun={onLaunchSpeedrun}
           onSharePack={onSharePack}
           onCreateFlashcardsFromNote={onCreateFlashcardsFromNote}
         />

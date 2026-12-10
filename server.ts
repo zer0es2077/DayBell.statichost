@@ -841,6 +841,13 @@ async function startServer() {
       existingFronts?: unknown;
       imageBase64?: unknown;
       imageMimeType?: unknown;
+      grounding?: unknown;
+      focus?: unknown;
+      answerLength?: unknown;
+      languageMode?: unknown;
+      appendStrategy?: unknown;
+      enrichCards?: unknown;
+      customRule?: unknown;
     };
 
     const subject = typeof body?.subject === 'string' ? body.subject.trim().slice(0, 120) : '';
@@ -855,8 +862,46 @@ async function startServer() {
     const lang = body?.lang === 'en' ? 'en' : 'pl';
     const today = sanitizeDate(body?.today, new Date().toISOString().slice(0, 10));
     const existingFronts = Array.isArray(body?.existingFronts)
-      ? body.existingFronts.filter((x): x is string => typeof x === 'string').slice(0, 40)
+      ? body.existingFronts.filter((x): x is string => typeof x === 'string').slice(0, 45)
       : [];
+    const grounding =
+      body?.grounding === 'strict-notes' || body?.grounding === 'curriculum'
+        ? body.grounding
+        : 'hybrid';
+    const allowedFocus = new Set([
+      'balanced',
+      'definitions',
+      'dates-formulas',
+      'traps',
+      'cause-effect',
+      'vocab',
+    ]);
+    const focus =
+      typeof body?.focus === 'string' && allowedFocus.has(body.focus)
+        ? (body.focus as 'balanced' | 'definitions' | 'dates-formulas' | 'traps' | 'cause-effect' | 'vocab')
+        : 'balanced';
+    const answerLength =
+      body?.answerLength === 'concise' || body?.answerLength === 'detailed'
+        ? body.answerLength
+        : 'ultra-short';
+    const allowedLangModes = new Set(['pl', 'en', 'pl-en', 'en-pl', 'pl-de', 'de-pl', 'pl-es', 'pl-fr']);
+    const languageMode =
+      typeof body?.languageMode === 'string' && allowedLangModes.has(body.languageMode)
+        ? (body.languageMode as 'pl' | 'en' | 'pl-en' | 'en-pl' | 'pl-de' | 'de-pl' | 'pl-es' | 'pl-fr')
+        : lang;
+    const appendStrategy = body?.appendStrategy === 'enrich-existing' ? 'enrich-existing' : 'add-new';
+    const enrichCards = Array.isArray(body?.enrichCards)
+      ? body.enrichCards
+          .filter(
+            (x): x is { front: string; back: string } =>
+              Boolean(x) &&
+              typeof (x as { front?: unknown }).front === 'string' &&
+              typeof (x as { back?: unknown }).back === 'string',
+          )
+          .slice(0, 35)
+      : [];
+    const customRule =
+      typeof body?.customRule === 'string' ? body.customRule.trim().slice(0, 240) : '';
 
     let imageBase64: string | undefined;
     let imageMimeType: string | undefined;
@@ -876,7 +921,7 @@ async function startServer() {
       imageMimeType = mime;
     }
 
-    if (!topic && !notesText && !imageBase64) {
+    if (!topic && !notesText && !imageBase64 && enrichCards.length === 0) {
       res
         .status(400)
         .json({ error: 'Enter a topic, paste notes, or attach a worksheet photo to generate a pack.' });
@@ -895,6 +940,13 @@ async function startServer() {
         existingFronts,
         imageBase64,
         imageMimeType,
+        grounding,
+        focus,
+        answerLength,
+        languageMode,
+        appendStrategy,
+        enrichCards,
+        customRule,
       });
       res.json({ pack });
     } catch (err) {

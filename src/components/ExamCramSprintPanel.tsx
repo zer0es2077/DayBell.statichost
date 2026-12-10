@@ -26,13 +26,20 @@ import {
   assembleSpeedrunMaterial,
   buildSmartMcOptions,
   buildTrueFalseQuestion,
+  clearQuizCheckpoint,
+  evaluateSpeedrunTypedAnswer,
+  formatCheckpointAge,
+  loadQuizCheckpoint,
   loadSprintReadinessMap,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
+  saveQuizCheckpoint,
   saveSprintReadiness,
   shuffleList,
+  type SavedQuizCheckpoint,
   type SpeedrunItem,
   type TrueFalseQuestion,
 } from '../utils/speedrunEngines';
-import { evaluateTypedAnswer } from '../utils/studentOsEngines';
 
 interface ExamCramSprintPanelProps {
   lang: AppLanguage;
@@ -43,9 +50,11 @@ interface ExamCramSprintPanelProps {
   syllabi: ExamSyllabusTopic[];
   mistakeLogs: MistakeLogEntry[];
   fallbackPool: SpeedrunItem[];
+  strictTyping?: boolean;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
   onMarkItemResult?: (item: SpeedrunItem, mastered: boolean) => void;
   onOpenPackCreatorForTest?: (testId: string) => void;
+  onStatsChange?: () => void;
 }
 
 type SprintPhase = 'select' | 'stage1' | 'stage2' | 'stage3' | 'stage-break' | 'summary';
@@ -75,6 +84,23 @@ function daysUntil(todayYmd: string, targetYmd: string): number {
   return Math.round((b - a) / 86400000);
 }
 
+interface SprintCheckpointPayload {
+  selectedTestId: string;
+  phase: 'stage1' | 'stage2' | 'stage3' | 'stage-break';
+  nextStageAfterBreak: 2 | 3;
+  stage1Questions: TrueFalseQuestion[];
+  stage1Idx: number;
+  stage1Correct: number;
+  stage1MissedItems: SpeedrunItem[];
+  stage2Questions: Stage2Question[];
+  stage2Idx: number;
+  stage2Correct: number;
+  stage3Questions: Stage3Question[];
+  stage3Idx: number;
+  stage3Correct: number;
+  missedLog: MissedRecord[];
+}
+
 export function ExamCramSprintPanel({
   lang,
   todayYmd,
@@ -84,9 +110,11 @@ export function ExamCramSprintPanel({
   syllabi,
   mistakeLogs,
   fallbackPool,
+  strictTyping = false,
   onSaveMistakeLogs,
   onMarkItemResult,
   onOpenPackCreatorForTest,
+  onStatsChange,
 }: ExamCramSprintPanelProps) {
   const sortedTests = useMemo(() => {
     const upcoming = tests
@@ -125,6 +153,10 @@ export function ExamCramSprintPanel({
   // Sprint runtime state
   const [phase, setPhase] = useState<SprintPhase>('select');
   const [nextStageAfterBreak, setNextStageAfterBreak] = useState<2 | 3>(2);
+  const [savedCheckpoint, setSavedCheckpoint] =
+    useState<SavedQuizCheckpoint<SprintCheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<SprintCheckpointPayload>('sprint'),
+    );
 
   // Stage 1: True/False Warmup
   const [stage1Questions, setStage1Questions] = useState<TrueFalseQuestion[]>([]);
@@ -220,6 +252,8 @@ export function ExamCramSprintPanel({
 
   const startSprint = () => {
     if (!assembled || assembled.items.length < 2) return;
+    clearQuizCheckpoint('sprint');
+    setSavedCheckpoint(null);
     const pool = assembled.items;
     const s1Pool = shuffleList(pool).slice(0, Math.min(6, pool.length));
     const s1Qs = s1Pool.map((item) => buildTrueFalseQuestion(item, pool, fallbackPool, lang));
@@ -243,6 +277,104 @@ export function ExamCramSprintPanel({
     setPhase('stage1');
   };
 
+  const handleResumeSprint = () => {
+    if (!savedCheckpoint) return;
+    const p = savedCheckpoint.payload;
+    if (p.selectedTestId) setSelectedTestId(p.selectedTestId);
+    setNextStageAfterBreak(p.nextStageAfterBreak);
+    setStage1Questions(p.stage1Questions);
+    setStage1Idx(p.stage1Idx);
+    setStage1Correct(p.stage1Correct);
+    setStage1MissedItems(p.stage1MissedItems);
+    setStage2Questions(p.stage2Questions);
+    setStage2Idx(p.stage2Idx);
+    setStage2Correct(p.stage2Correct);
+    setStage3Questions(p.stage3Questions);
+    setStage3Idx(p.stage3Idx);
+    setStage3Correct(p.stage3Correct);
+    setMissedLog(p.missedLog);
+    setSavedToMistakes(false);
+    resetQuestionUi();
+    setPhase(p.phase);
+  };
+
+  const handleDiscardSprint = () => {
+    clearQuizCheckpoint('sprint');
+    setSavedCheckpoint(null);
+  };
+
+  // Auto-save sprint checkpoint while active
+  useEffect(() => {
+    if (
+      phase === 'stage1' ||
+      phase === 'stage2' ||
+      phase === 'stage3' ||
+      phase === 'stage-break'
+    ) {
+      const stageLabel =
+        phase === 'stage1'
+          ? tr(lang, `Etap 1/3 · ${stage1Idx + 1}/${stage1Questions.length}`, `Stage 1/3 · ${stage1Idx + 1}/${stage1Questions.length}`)
+          : phase === 'stage2'
+            ? tr(lang, `Etap 2/3 · ${stage2Idx + 1}/${stage2Questions.length}`, `Stage 2/3 · ${stage2Idx + 1}/${stage2Questions.length}`)
+            : phase === 'stage3'
+              ? tr(lang, `Etap 3/3 · ${stage3Idx + 1}/${stage3Questions.length}`, `Stage 3/3 · ${stage3Idx + 1}/${stage3Questions.length}`)
+              : tr(lang, `Przerwa przed Etapem ${nextStageAfterBreak}`, `Break before Stage ${nextStageAfterBreak}`);
+
+      const totalAnsweredSoFar =
+        (phase === 'stage1' ? stage1Idx : stage1Questions.length) +
+        (phase === 'stage2' ? stage2Idx : phase === 'stage3' || (phase === 'stage-break' && nextStageAfterBreak === 3) ? stage2Questions.length : 0) +
+        (phase === 'stage3' ? stage3Idx : 0) +
+        (answered ? 1 : 0);
+      const totalRightSoFar = stage1Correct + stage2Correct + stage3Correct;
+      const accuracyPct =
+        totalAnsweredSoFar > 0 ? Math.round((totalRightSoFar / totalAnsweredSoFar) * 100) : undefined;
+
+      saveQuizCheckpoint<SprintCheckpointPayload>({
+        mode: 'sprint',
+        sourceKey: selectedTest?.id ?? selectedTestId,
+        sourceLabel: selectedTest
+          ? `${selectedTest.subject}: ${selectedTest.title}`
+          : tr(lang, 'Sprint przed sprawdzianem', 'Exam Sprint'),
+        progressLabel: stageLabel,
+        accuracyPct,
+        payload: {
+          selectedTestId: selectedTest?.id ?? selectedTestId,
+          phase,
+          nextStageAfterBreak,
+          stage1Questions,
+          stage1Idx,
+          stage1Correct,
+          stage1MissedItems,
+          stage2Questions,
+          stage2Idx,
+          stage2Correct,
+          stage3Questions,
+          stage3Idx,
+          stage3Correct,
+          missedLog,
+        },
+      });
+    }
+  }, [
+    phase,
+    nextStageAfterBreak,
+    stage1Questions,
+    stage1Idx,
+    stage1Correct,
+    stage1MissedItems,
+    stage2Questions,
+    stage2Idx,
+    stage2Correct,
+    stage3Questions,
+    stage3Idx,
+    stage3Correct,
+    missedLog,
+    answered,
+    selectedTest,
+    selectedTestId,
+    lang,
+  ]);
+
   // Focus typed input automatically in Stage 3 typed mode
   useEffect(() => {
     if (phase === 'stage3' && !answered && stage3Questions[stage3Idx]?.kind === 'typed') {
@@ -260,6 +392,10 @@ export function ExamCramSprintPanel({
         saveSprintReadiness(selectedTest.id, pct, todayYmd);
         setReadinessMap(loadSprintReadinessMap());
       }
+      clearQuizCheckpoint('sprint');
+      setSavedCheckpoint(null);
+      recordSpeedrunSessionComplete();
+      onStatsChange?.();
       setPhase('summary');
     },
     [
@@ -270,6 +406,7 @@ export function ExamCramSprintPanel({
       stage2Correct,
       selectedTest,
       todayYmd,
+      onStatsChange,
     ],
   );
 
@@ -283,6 +420,8 @@ export function ExamCramSprintPanel({
       setTfChosen(choice);
       setAnswered(true);
       setWasCorrect(ok);
+      recordSpeedrunAnswer(ok);
+      onStatsChange?.();
       if (ok) {
         setStage1Correct((c) => c + 1);
       } else {
@@ -297,7 +436,7 @@ export function ExamCramSprintPanel({
         ]);
       }
     },
-    [answered, stage1Questions, stage1Idx, lang],
+    [answered, stage1Questions, stage1Idx, lang, onStatsChange],
   );
 
   // Stage 2 submit
@@ -311,6 +450,8 @@ export function ExamCramSprintPanel({
       setAnswered(true);
       setWasCorrect(ok);
       onMarkItemResult?.(q.item, ok);
+      recordSpeedrunAnswer(ok);
+      onStatsChange?.();
       if (ok) {
         setStage2Correct((c) => c + 1);
       } else {
@@ -320,7 +461,7 @@ export function ExamCramSprintPanel({
         ]);
       }
     },
-    [answered, stage2Questions, stage2Idx, onMarkItemResult],
+    [answered, stage2Questions, stage2Idx, onMarkItemResult, onStatsChange],
   );
 
   // Stage 3 MC submit
@@ -334,6 +475,8 @@ export function ExamCramSprintPanel({
       setAnswered(true);
       setWasCorrect(ok);
       onMarkItemResult?.(q.item, ok);
+      recordSpeedrunAnswer(ok);
+      onStatsChange?.();
       if (ok) {
         setStage3Correct((c) => c + 1);
       } else {
@@ -343,7 +486,7 @@ export function ExamCramSprintPanel({
         ]);
       }
     },
-    [answered, stage3Questions, stage3Idx, onMarkItemResult],
+    [answered, stage3Questions, stage3Idx, onMarkItemResult, onStatsChange],
   );
 
   // Stage 3 Typed submit
@@ -352,10 +495,12 @@ export function ExamCramSprintPanel({
     if (answered) return;
     const q = stage3Questions[stage3Idx];
     if (!q || q.kind !== 'typed' || !typedInput.trim()) return;
-    const ok = evaluateTypedAnswer(typedInput, q.item.back);
+    const ok = evaluateSpeedrunTypedAnswer(typedInput, q.item.back, strictTyping);
     setAnswered(true);
     setWasCorrect(ok);
     onMarkItemResult?.(q.item, ok);
+    recordSpeedrunAnswer(ok);
+    onStatsChange?.();
     if (ok) {
       setStage3Correct((c) => c + 1);
     } else {
@@ -554,6 +699,39 @@ export function ExamCramSprintPanel({
             </button>
           )}
         </div>
+
+        {savedCheckpoint && (
+          <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                {tr(lang, 'Zapisany Sprint w toku', 'Saved Exam Sprint in progress')} ·{' '}
+                <span className="font-semibold">{savedCheckpoint.sourceLabel}</span>
+              </div>
+              <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                {savedCheckpoint.progressLabel}
+                {savedCheckpoint.accuracyPct !== undefined ? ` · ${savedCheckpoint.accuracyPct}%` : ''}
+                {` · ${formatCheckpointAge(savedCheckpoint.savedAt, lang)}`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDiscardSprint}
+                className="px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+              >
+                {tr(lang, 'Od nowa', 'Start Fresh')}
+              </button>
+              <button
+                type="button"
+                onClick={handleResumeSprint}
+                className="px-4 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Wznów', 'Resume')}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {sortedTests.length === 0 ? (
           <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 dark:border-zinc-800 space-y-2">
@@ -952,10 +1130,13 @@ export function ExamCramSprintPanel({
         </div>
         <button
           type="button"
-          onClick={() => setPhase('select')}
+          onClick={() => {
+            setSavedCheckpoint(loadQuizCheckpoint<SprintCheckpointPayload>('sprint'));
+            setPhase('select');
+          }}
           className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
         >
-          {tr(lang, 'Wyjdź', 'Exit')}
+          {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
         </button>
       </div>
 

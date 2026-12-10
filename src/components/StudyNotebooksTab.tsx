@@ -12,6 +12,7 @@ import {
   Plus,
   Search,
   Share2,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import type {
   FocusLaunchContext,
   SchoolTest,
   SharedPackPayload,
+  SpeedrunLaunchRequest,
   SubjectNote,
   SyllabusConfidence,
 } from '../types';
@@ -47,6 +49,7 @@ interface StudyNotebooksTabProps {
   onSaveCustomFormulas: (formulas: CustomFormula[]) => void;
   onSaveBookmarkedFormulas: (ids: string[]) => void;
   onLaunchFocus: (ctx: FocusLaunchContext) => void;
+  onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
   onSharePack: (payload: SharedPackPayload) => void;
   onCreateFlashcardsFromNote?: (
     subject: string,
@@ -159,6 +162,7 @@ export function StudyNotebooksTab({
   onSaveCustomFormulas,
   onSaveBookmarkedFormulas,
   onLaunchFocus,
+  onLaunchSpeedrun,
   onSharePack,
   onCreateFlashcardsFromNote,
 }: StudyNotebooksTabProps) {
@@ -950,6 +954,23 @@ export function StudyNotebooksTab({
                                 `Cards (${activeNoteExtractedCards.length})`,
                               )}
                         </span>
+                      </button>
+                    )}
+                    {onLaunchSpeedrun && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onLaunchSpeedrun({
+                            noteId: activeNote.id,
+                            testId: activeNote.linkedTestId,
+                            strictNotes: true,
+                            tab: 'self-ai',
+                          })
+                        }
+                        className="min-h-[36px] px-2.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/35 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:border-blue-500 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{tr(lang, 'Speedrun AI', 'Speedrun AI')}</span>
                       </button>
                     )}
                     <button

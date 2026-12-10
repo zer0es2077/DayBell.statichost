@@ -884,6 +884,13 @@ export async function generateSpeedrunQuizPack(params: {
   existingFronts?: string[];
   imageBase64?: string;
   imageMimeType?: string;
+  grounding?: 'strict-notes' | 'hybrid' | 'curriculum';
+  focus?: 'balanced' | 'definitions' | 'dates-formulas' | 'traps' | 'cause-effect' | 'vocab';
+  answerLength?: 'ultra-short' | 'concise' | 'detailed';
+  languageMode?: 'pl' | 'en' | 'pl-en' | 'en-pl' | 'pl-de' | 'de-pl' | 'pl-es' | 'pl-fr';
+  appendStrategy?: 'add-new' | 'enrich-existing';
+  enrichCards?: Array<{ front: string; back: string }>;
+  customRule?: string;
 }): Promise<{ title: string; subject: string; cards: FlashcardItem[] }> {
   const ai = getGeminiClient();
   const safeCount = Math.max(10, Math.min(40, Math.round(params.count || 20)));
@@ -893,37 +900,96 @@ export async function generateSpeedrunQuizPack(params: {
   const avoid = (params.existingFronts ?? [])
     .map((f) => f.trim())
     .filter(Boolean)
-    .slice(0, 35);
+    .slice(0, 45);
+  const grounding = params.grounding || (snippet ? 'hybrid' : 'curriculum');
+  const focus = params.focus || 'balanced';
+  const answerLength = params.answerLength || 'ultra-short';
+  const languageMode = params.languageMode || (params.lang === 'en' ? 'en' : 'pl');
+  const customRule = (params.customRule || '').trim().slice(0, 240);
 
-  const diffRule =
-    params.difficulty === 'basics'
-      ? 'Core foundations, essential definitions, dates, and formulas.'
-      : params.difficulty === 'boss'
-        ? 'Hard exam-level traps, subtle distinctions, cause-and-effect, and classic student mistakes.'
-        : 'Balanced exam mix: 40% key definitions/facts, 40% conceptual links/comparisons, 20% tricky exam questions.';
+  const langDirMap: Record<string, string> = {
+    pl: 'Write all fields in Polish.',
+    en: 'Write all fields in English.',
+    'pl-en': 'Bilingual vocab: front in Polish, back and distractors in English.',
+    'en-pl': 'Bilingual vocab: front in English, back and distractors in Polish.',
+    'pl-de': 'Bilingual vocab: front in Polish, back and distractors in German (include articles der/die/das).',
+    'de-pl': 'Bilingual vocab: front in German, back and distractors in Polish.',
+    'pl-es': 'Bilingual vocab: front in Polish, back and distractors in Spanish.',
+    'pl-fr': 'Bilingual vocab: front in Polish, back and distractors in French.',
+  };
 
-  const promptText = [
-    `Generate EXACTLY ${safeCount} rich active-recall speedrun quiz items in ${params.lang === 'en' ? 'English' : 'Polish'} for subject "${subject}" and topic "${topic}".`,
-    `Difficulty profile: ${diffRule}`,
-    avoid.length > 0 ? `Do NOT duplicate these existing prompts: ${avoid.join(' | ')}` : '',
-    `Requirements for every item:`,
-    `- front: crisp, direct question or prompt.`,
-    `- back: short, exact answer (1-12 words) suitable for rapid typing & matching.`,
-    `- distractors: exactly 3 plausible wrong answers of similar length/style (never equal to back).`,
-    `- cloze: a complete sentence containing the exact blank wrapped in {{double braces}} (e.g. "Photosynthesis converts light into {{chemical energy}}.").`,
-    `- tfStatement: a clear standalone claim; tfIsTrue: boolean (~50% true, ~50% subtly false exam traps).`,
-    `- hint: short memory clue without giving away the word directly.`,
-    `- explanation: 1 concise sentence explaining why the answer is right.`,
-    `- difficulty: "easy", "medium", or "hard".`,
-    `- topic: short subtopic tag.`,
-    snippet
-      ? `\nStudy notes / syllabus / textbook text:\n${snippet}`
-      : params.imageBase64
-        ? `\nExtract all testable facts, definitions, formulas, and concepts from the attached worksheet/textbook image.`
-        : `\nCover the most frequently tested curriculum material for this subject and topic.`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  let promptText = '';
+  if (params.appendStrategy === 'enrich-existing' && params.enrichCards && params.enrichCards.length > 0) {
+    const sample = params.enrichCards.slice(0, 35);
+    const listText = sample.map((c, idx) => `${idx + 1}. "${c.front}" => "${c.back}"`).join('\n');
+    promptText = [
+      `ENRICH all ${sample.length} existing flashcards below for subject "${subject}" and topic "${topic}".`,
+      `CRITICAL: Keep every "front" and "back" IDENTICAL to the original list so they merge in place without losing spaced repetition history.`,
+      langDirMap[languageMode] || langDirMap.pl,
+      customRule ? `Custom user rule: ${customRule}` : '',
+      `For each card, generate 3 plausible distractors, a {{cloze}} sentence, a tfStatement + tfIsTrue (~50/50 true/false traps), a short hint, a 1-sentence explanation, difficulty, and topic.`,
+      `\nExisting cards to enrich:\n${listText}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  } else {
+    const diffRule =
+      params.difficulty === 'basics'
+        ? 'Core foundations, essential definitions, dates, and formulas.'
+        : params.difficulty === 'boss'
+          ? 'Hard exam-level traps, subtle distinctions, cause-and-effect, and classic student mistakes.'
+          : 'Balanced exam mix: 40% key definitions/facts, 40% conceptual links/comparisons, 20% tricky exam questions.';
+
+    const focusMap: Record<string, string> = {
+      balanced: 'Mix definitions, facts, comparisons, cause-effect, and traps.',
+      definitions: 'Focus primarily on key terminology and clear definitions.',
+      'dates-formulas': 'Focus heavily on exact dates, years, formulas, units, and short calculations.',
+      traps: 'Focus on tricky distinctions, exceptions, and common exam mistakes.',
+      'cause-effect': 'Focus on causes, consequences, processes, and why/how reasoning.',
+      vocab: 'Focus on clean vocabulary / idiom translation pairs with realistic same-category distractors.',
+    };
+
+    const lenMap: Record<string, string> = {
+      'ultra-short': 'Keep back answers ultra-short (1-4 words, date, or formula) for rapid typing & matching.',
+      concise: 'Keep back answers concise (5-14 words or 1 short sentence).',
+      detailed: 'Allow 1-2 clear sentences when precision matters, while keeping {{cloze}} blanks short.',
+    };
+
+    const groundingRule =
+      grounding === 'strict-notes' && (snippet || params.imageBase64)
+        ? `STRICT GROUNDING: Base EVERY single question ONLY on the provided notes/material/image. Do NOT invent outside textbook facts. If the source only genuinely supports fewer than ${safeCount} non-trivial items, return only what is directly supported.`
+        : grounding === 'hybrid' && snippet
+          ? `GROUNDING: Prioritize the provided notes/material (~75%) and cover remaining exam-critical curriculum gaps (~25%).`
+          : `GROUNDING: Cover the most frequently tested curriculum material for this subject and topic.`;
+
+    promptText = [
+      `Generate ${grounding === 'strict-notes' && snippet ? `UP TO ${safeCount}` : `EXACTLY ${safeCount}`} rich active-recall speedrun quiz items for subject "${subject}" and topic "${topic}".`,
+      groundingRule,
+      `Question focus: ${focusMap[focus] || focusMap.balanced}`,
+      `Difficulty profile: ${diffRule}`,
+      `Answer length: ${lenMap[answerLength] || lenMap['ultra-short']}`,
+      langDirMap[languageMode] || langDirMap.pl,
+      customRule ? `User custom rule (MUST FOLLOW): ${customRule}` : '',
+      avoid.length > 0 ? `Do NOT duplicate these existing prompts: ${avoid.join(' | ')}` : '',
+      `Requirements for every item:`,
+      `- front: crisp, direct question or prompt.`,
+      `- back: exact answer matching the requested answer length.`,
+      `- distractors: exactly 3 plausible wrong answers of similar length/style (never equal to back).`,
+      `- cloze: a complete sentence containing the exact blank wrapped in {{double braces}}.`,
+      `- tfStatement: a clear standalone claim; tfIsTrue: boolean (~50% true, ~50% subtly false exam traps).`,
+      `- hint: short memory clue without giving away the answer directly.`,
+      `- explanation: 1 concise sentence explaining why the answer is right.`,
+      `- difficulty: "easy", "medium", or "hard".`,
+      `- topic: short subtopic tag.`,
+      snippet
+        ? `\nStudy notes / syllabus / textbook text:\n${snippet}`
+        : params.imageBase64
+          ? `\nExtract all testable facts, definitions, formulas, and concepts from the attached worksheet/textbook image.`
+          : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
 
   const contents =
     params.imageBase64 && params.imageMimeType

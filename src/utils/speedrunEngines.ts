@@ -10,6 +10,7 @@ import type {
   SubjectNote,
 } from '../types';
 import { extractFlashcardsFromNoteContent } from './oralRadarEngine';
+import { evaluateTypedAnswer } from './studentOsEngines';
 import { getDueCardsForDeck } from './studyEngines';
 
 // ============================================================================
@@ -507,6 +508,202 @@ export function buildTrueFalseQuestion(
 
 export type SelfAiPoolSize = 20 | 35 | 50 | 75;
 export type SelfAiDifficulty = 'basics' | 'standard' | 'boss';
+export type SpeedrunGroundingMode = 'strict-notes' | 'hybrid' | 'curriculum';
+export type SpeedrunQuestionFocus =
+  | 'balanced'
+  | 'definitions'
+  | 'dates-formulas'
+  | 'traps'
+  | 'cause-effect'
+  | 'vocab';
+export type SpeedrunAnswerLength = 'ultra-short' | 'concise' | 'detailed';
+export type SpeedrunLanguageMode =
+  | 'pl'
+  | 'en'
+  | 'pl-en'
+  | 'en-pl'
+  | 'pl-de'
+  | 'de-pl'
+  | 'pl-es'
+  | 'pl-fr';
+export type SpeedrunAppendStrategy = 'add-new' | 'enrich-existing';
+
+export interface SpeedrunGeneratorConfig {
+  grounding: SpeedrunGroundingMode;
+  focus: SpeedrunQuestionFocus;
+  answerLength: SpeedrunAnswerLength;
+  languageMode: SpeedrunLanguageMode;
+  difficulty: SelfAiDifficulty;
+  poolSize: SelfAiPoolSize;
+  appendStrategy: SpeedrunAppendStrategy;
+  customRule: string;
+}
+
+export const DEFAULT_GENERATOR_CONFIG: SpeedrunGeneratorConfig = {
+  grounding: 'hybrid',
+  focus: 'balanced',
+  answerLength: 'ultra-short',
+  languageMode: 'pl',
+  difficulty: 'standard',
+  poolSize: 35,
+  appendStrategy: 'add-new',
+  customRule: '',
+};
+
+export interface SpeedrunGeneratorPreset {
+  id: string;
+  name: string;
+  config: SpeedrunGeneratorConfig;
+  builtIn?: boolean;
+}
+
+const PRESETS_KEY = 'daybell_speedrun_presets_v1';
+
+export function getBuiltInGeneratorPresets(lang: AppLanguage): SpeedrunGeneratorPreset[] {
+  const defaultLang: SpeedrunLanguageMode = lang === 'en' ? 'en' : 'pl';
+  return [
+    {
+      id: 'preset-strict-notes',
+      name: lang === 'pl' ? 'Tylko z notatek' : 'Strict from Notes',
+      builtIn: true,
+      config: {
+        ...DEFAULT_GENERATOR_CONFIG,
+        grounding: 'strict-notes',
+        focus: 'balanced',
+        answerLength: 'ultra-short',
+        languageMode: defaultLang,
+        poolSize: 35,
+      },
+    },
+    {
+      id: 'preset-vocab-pl-en',
+      name: lang === 'pl' ? 'Słówka PL → EN' : 'Vocab PL → EN',
+      builtIn: true,
+      config: {
+        ...DEFAULT_GENERATOR_CONFIG,
+        grounding: 'strict-notes',
+        focus: 'vocab',
+        answerLength: 'ultra-short',
+        languageMode: 'pl-en',
+        poolSize: 50,
+      },
+    },
+    {
+      id: 'preset-dates-formulas',
+      name: lang === 'pl' ? 'Daty i Wzory' : 'Dates & Formulas',
+      builtIn: true,
+      config: {
+        ...DEFAULT_GENERATOR_CONFIG,
+        grounding: 'hybrid',
+        focus: 'dates-formulas',
+        answerLength: 'ultra-short',
+        languageMode: defaultLang,
+        poolSize: 35,
+      },
+    },
+    {
+      id: 'preset-boss-traps',
+      name: lang === 'pl' ? 'Pułapki na 6' : 'Boss Exam Traps',
+      builtIn: true,
+      config: {
+        ...DEFAULT_GENERATOR_CONFIG,
+        grounding: 'hybrid',
+        focus: 'traps',
+        answerLength: 'concise',
+        languageMode: defaultLang,
+        difficulty: 'boss',
+        poolSize: 35,
+      },
+    },
+  ];
+}
+
+export function loadGeneratorPresets(lang: AppLanguage): SpeedrunGeneratorPreset[] {
+  const builtIns = getBuiltInGeneratorPresets(lang);
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return builtIns;
+    const saved = JSON.parse(raw) as SpeedrunGeneratorPreset[];
+    if (!Array.isArray(saved)) return builtIns;
+    const validCustom = saved.filter(
+      (p) => p && typeof p.id === 'string' && typeof p.name === 'string' && p.config,
+    );
+    return [...validCustom, ...builtIns];
+  } catch {
+    return builtIns;
+  }
+}
+
+export function saveGeneratorPreset(
+  name: string,
+  config: SpeedrunGeneratorConfig,
+): SpeedrunGeneratorPreset {
+  const cleanName = name.trim().slice(0, 48) || 'Preset';
+  const preset: SpeedrunGeneratorPreset = {
+    id: `custom-preset-${Date.now()}`,
+    name: cleanName,
+    config: { ...config },
+    builtIn: false,
+  };
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    const existing = raw ? (JSON.parse(raw) as SpeedrunGeneratorPreset[]) : [];
+    const next = [preset, ...(Array.isArray(existing) ? existing : [])].slice(0, 20);
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return preset;
+}
+
+export function deleteGeneratorPreset(presetId: string): void {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return;
+    const existing = JSON.parse(raw) as SpeedrunGeneratorPreset[];
+    if (!Array.isArray(existing)) return;
+    localStorage.setItem(
+      PRESETS_KEY,
+      JSON.stringify(existing.filter((p) => p.id !== presetId)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function describeLanguageMode(mode: SpeedrunLanguageMode, uiLang: AppLanguage): string {
+  const isEn = uiLang === 'en';
+  switch (mode) {
+    case 'en':
+      return isEn ? 'Write ALL questions, answers, distractors, cloze, T/F, hints, and explanations in English.' : 'Napisz WSZYSTKIE pytania, odpowiedzi, zmyłki, luki, P/F i wyjaśnienia po angielsku.';
+    case 'pl-en':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in Polish, Back (b) and distractors (d) in English.'
+        : 'Kierunek słówek: Przód (f) po POLSKU, Tył (b) i zmyłki (d) po ANGIELSKU.';
+    case 'en-pl':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in English, Back (b) and distractors (d) in Polish.'
+        : 'Kierunek słówek: Przód (f) po ANGIELSKU, Tył (b) i zmyłki (d) po POLSKU.';
+    case 'pl-de':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in Polish, Back (b) and distractors (d) in German (include articles der/die/das where relevant).'
+        : 'Kierunek słówek: Przód (f) po POLSKU, Tył (b) i zmyłki (d) po NIEMIECKU (z rodzajnikami der/die/das tam gdzie trzeba).';
+    case 'de-pl':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in German, Back (b) and distractors (d) in Polish.'
+        : 'Kierunek słówek: Przód (f) po NIEMIECKU, Tył (b) i zmyłki (d) po POLSKU.';
+    case 'pl-es':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in Polish, Back (b) and distractors (d) in Spanish.'
+        : 'Kierunek słówek: Przód (f) po POLSKU, Tył (b) i zmyłki (d) po HISZPAŃSKU.';
+    case 'pl-fr':
+      return isEn
+        ? 'Bilingual vocab direction: Front (f) in Polish, Back (b) and distractors (d) in French.'
+        : 'Kierunek słówek: Przód (f) po POLSKU, Tył (b) i zmyłki (d) po FRANCUSKU.';
+    default:
+      return isEn ? 'Write ALL items in Polish.' : 'Napisz WSZYSTKIE pytania, odpowiedzi, zmyłki, luki, P/F i wyjaśnienia po polsku.';
+  }
+}
 
 export function buildSuperSelfAiPrompt(params: {
   subject: string;
@@ -516,13 +713,72 @@ export function buildSuperSelfAiPrompt(params: {
   difficulty: SelfAiDifficulty;
   lang: AppLanguage;
   existingFronts?: string[];
+  grounding?: SpeedrunGroundingMode;
+  focus?: SpeedrunQuestionFocus;
+  answerLength?: SpeedrunAnswerLength;
+  languageMode?: SpeedrunLanguageMode;
+  appendStrategy?: SpeedrunAppendStrategy;
+  enrichCards?: Array<{ front: string; back: string }>;
+  customRule?: string;
 }): string {
-  const { subject, topic, notesText, poolSize, difficulty, lang, existingFronts = [] } = params;
-  const snippet = notesText.trim().slice(0, 8000);
+  const {
+    subject,
+    topic,
+    notesText,
+    poolSize,
+    difficulty,
+    lang,
+    existingFronts = [],
+    grounding = notesText.trim() ? 'hybrid' : 'curriculum',
+    focus = 'balanced',
+    answerLength = 'ultra-short',
+    languageMode = lang === 'en' ? 'en' : 'pl',
+    appendStrategy = 'add-new',
+    enrichCards = [],
+    customRule = '',
+  } = params;
+
+  const snippet = notesText.trim().slice(0, 10000);
+  const cleanCustomRule = customRule.trim().slice(0, 240);
+
+  // Special mode: Enrich existing plain Front/Back cards in-place without changing their fronts!
+  if (appendStrategy === 'enrich-existing' && enrichCards.length > 0) {
+    const sample = enrichCards.slice(0, 45);
+    const listText = sample
+      .map((c, idx) => `${idx + 1}. "${c.front}" => "${c.back}"`)
+      .join('\n');
+
+    if (lang === 'en') {
+      return [
+        `ENRICH the following ${sample.length} existing study flashcards for ${subject || 'School'} — "${topic || 'Deck'}".`,
+        `CRITICAL: Keep EVERY "f" (front) and "b" (back) EXACTLY identical to the list below so DayBell merges them in place without losing review progress.`,
+        describeLanguageMode(languageMode, lang),
+        cleanCustomRule ? `Extra rule: ${cleanCustomRule}` : '',
+        `Return ONLY valid compact JSON with all ${sample.length} enriched items:`,
+        `{"title":"${topic || subject}","subject":"${subject || 'School'}","cards":[{"f":"EXACT original front","b":"EXACT original back","d":["Plausible wrong 1","Plausible wrong 2","Plausible wrong 3"],"c":"Sentence with {{exact blank}}","tf":"True OR subtly false statement","tft":true,"h":"Short hint","ex":"1-line explanation","lv":"easy|medium|hard","tp":"Subtopic"}]}`,
+        `\nExisting cards to enrich:\n${listText}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+
+    return [
+      `WZBOGAĆ poniższe ${sample.length} istniejących fiszek z przedmiotu: ${subject || 'Szkoła'} — „${topic || 'Zestaw'}”.`,
+      `WAŻNE: Zachowaj każde pole "f" (przód) i "b" (tył) DOKŁADNIE takie samo jak na liście poniżej, aby DayBell zaktualizował istniejące karty bez utraty postępów SM-2.`,
+      describeLanguageMode(languageMode, lang),
+      cleanCustomRule ? `Dodatkowa zasada: ${cleanCustomRule}` : '',
+      `Zwróć WYŁĄCZNIE poprawny kompaktowy JSON ze wszystkimi ${sample.length} wzbogaconymi kartami:`,
+      `{"title":"${topic || subject}","subject":"${subject || 'Szkoła'}","cards":[{"f":"DOKŁADNY oryginalny przód","b":"DOKŁADNY oryginalny tył","d":["Wiarygodna zmyłka 1","Wiarygodna zmyłka 2","Wiarygodna zmyłka 3"],"c":"Zdanie z luką {{dokładne słowo}}","tf":"Stwierdzenie prawdziwe LUB podchwytliwie fałszywe","tft":true,"h":"Krótka podpowiedź","ex":"Jednozdaniowe wyjaśnienie","lv":"easy|medium|hard","tp":"Podtemat"}]}`,
+      `\nIstniejące fiszki do wzbogacenia:\n${listText}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   const avoidList = existingFronts
     .map((f) => f.trim())
     .filter(Boolean)
-    .slice(0, 40);
+    .slice(0, 45);
 
   if (lang === 'en') {
     const diffDesc =
@@ -531,21 +787,45 @@ export function buildSuperSelfAiPrompt(params: {
         : difficulty === 'boss'
           ? 'Hard exam-level traps, subtle distinctions, multi-step cause-and-effect, and common student mistakes.'
           : 'Balanced exam standard: 40% key definitions/facts, 40% understanding/comparisons, 20% tricky exam questions.';
+
+    const focusDesc: Record<SpeedrunQuestionFocus, string> = {
+      balanced: 'Mix definitions, facts, comparisons, cause/effect, and teacher traps.',
+      definitions: 'Focus primarily on key terminology, precise definitions, and conceptual distinctions.',
+      'dates-formulas': 'Focus heavily on exact dates, years, formulas, units, constants, and quick calculations.',
+      traps: 'Focus on tricky distinctions, exceptions, false-friend traps, and common exam mistakes.',
+      'cause-effect': 'Focus on causes, consequences, chronological processes, and "why / what happens if" reasoning.',
+      vocab: 'Focus on clean vocabulary / idiom translation pairs with realistic same-category distractors.',
+    };
+
+    const lenDesc: Record<SpeedrunAnswerLength, string> = {
+      'ultra-short': 'Keep answers ultra-short (1–4 words, a term, date, or formula) for rapid typing & matching.',
+      concise: 'Keep answers concise (5–14 words or 1 tight sentence).',
+      detailed: 'Allow clear 1–2 sentence answers when full nuance matters, while keeping cloze blanks short.',
+    };
+
+    const groundingRule =
+      grounding === 'strict-notes' && snippet
+        ? `STRICT GROUNDING RULE: Base EVERY single question ONLY on the provided notes/material below. Do NOT invent outside textbook facts. If the source material only supports fewer than ${poolSize} distinct non-trivial questions, output the maximum genuinely supported count rather than padding with outside facts.`
+        : grounding === 'hybrid' && snippet
+          ? `GROUNDING: Prioritize the provided notes/material below first (~75% of questions), and fill remaining exam-critical gaps from standard school curriculum.`
+          : `GROUNDING: Use standard high-school curriculum depth for this subject and topic.`;
+
     return [
-      `Create EXACTLY ${poolSize} high-yield active-recall study questions for ${subject || 'School'} — Topic: "${topic || 'Exam Prep'}".`,
+      `Create ${grounding === 'strict-notes' && snippet ? `UP TO ${poolSize} (aim for ${poolSize} if material permits)` : `EXACTLY ${poolSize}`} high-yield active-recall study questions for ${subject || 'School'} — Topic: "${topic || 'Exam Prep'}".`,
+      groundingRule,
+      `Question focus: ${focusDesc[focus]}`,
       `Difficulty profile: ${diffDesc}`,
-      `Cover the ENTIRE topic broadly with diverse angles (definitions, cause/effect, comparisons, dates/formulas, traps).`,
+      `Answer length: ${lenDesc[answerLength]}`,
+      describeLanguageMode(languageMode, lang),
+      cleanCustomRule ? `User custom rule (MUST FOLLOW): ${cleanCustomRule}` : '',
       avoidList.length > 0
         ? `DO NOT repeat these existing questions (write fresh ones): ${avoidList.join(' | ')}`
         : '',
-      `Return ONLY valid compact JSON (no prose, no markdown fences if possible) using these compact keys to fit all ${poolSize} items cleanly:`,
-      `{"title":"${topic || subject}","subject":"${subject || 'School'}","cards":[{"f":"Short question","b":"Concise exact answer","d":["Plausible wrong 1","Plausible wrong 2","Plausible wrong 3"],"c":"Fill-in sentence with {{exact blank}}","tf":"A true OR subtly false statement","tft":true,"h":"Short hint","ex":"1-line explanation","lv":"easy|medium|hard","tp":"Subtopic"}]}`,
+      `Return ONLY valid compact JSON (no prose, no markdown fences if possible) using these compact keys to fit all items cleanly:`,
+      `{"title":"${topic || subject}","subject":"${subject || 'School'}","cards":[{"f":"Short question","b":"Exact answer","d":["Plausible wrong 1","Plausible wrong 2","Plausible wrong 3"],"c":"Fill-in sentence with {{exact blank}}","tf":"A true OR subtly false statement","tft":true,"h":"Short hint","ex":"1-line explanation","lv":"easy|medium|hard","tp":"Subtopic"}]}`,
       `Rules:`,
       `- Every item MUST include f, b, d (3 smart plausible distractors), c (using {{...}}), tf, tft (mix ~50% true and ~50% subtle false traps), h, and ex.`,
-      `- Keep answers crisp (1–12 words) so they work in timed speedrun and typing drills.`,
-      snippet
-        ? `\nSource material / lesson notes / exam scope:\n${snippet}`
-        : `\nUse standard high-school curriculum depth for this subject and topic.`,
+      snippet ? `\nSource material / lesson notes / exam scope:\n${snippet}` : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -558,21 +838,44 @@ export function buildSuperSelfAiPrompt(params: {
         ? 'Trudne pytania sprawdzianowe, podchwytliwe pułapki, subtelne różnice, przyczyna-skutek i typowe błędy uczniów.'
         : 'Poziom sprawdzianu/Matury: 40% kluczowe definicje i fakty, 40% zrozumienie i porównania, 20% podchwytliwe pytania.';
 
+  const focusDescPl: Record<SpeedrunQuestionFocus, string> = {
+    balanced: 'Zróżnicowany miks: definicje, fakty, porównania, przyczyny-skutki i typowe pułapki.',
+    definitions: 'Skup się głównie na kluczowych pojęciach, definicjach i różnicach terminologicznych.',
+    'dates-formulas': 'Skup się mocno na dokładnych datach, latach, wzorach, jednostkach i krótkich obliczeniach.',
+    traps: 'Skup się na podchwytliwych wyjątkach, mylonych pojęciach i najczęstszych błędach na sprawdzianach.',
+    'cause-effect': 'Skup się na przyczynach, skutkach, przebiegu procesów i pytaniach „dlaczego / co się stanie gdy”.',
+    vocab: 'Skup się na czystych parach słówek/zwrotów z realistycznymi zmyłkami z tej samej kategorii.',
+  };
+
+  const lenDescPl: Record<SpeedrunAnswerLength, string> = {
+    'ultra-short': 'Odpowiedzi (b) muszą być ultrakrótkie (1–4 słowa, data lub wzór) — idealne do szybkiego wpisywania i parowania.',
+    concise: 'Odpowiedzi (b) zwięzłe (5–14 słów lub 1 konkretne zdanie).',
+    detailed: 'Odpowiedzi (b) mogą mieć 1–2 pełne zdania tam gdzie liczy się precyzja, ale luka w {{...}} ma być krótka.',
+  };
+
+  const groundingRulePl =
+    grounding === 'strict-notes' && snippet
+      ? `ŚCISŁE OPARCIE NA NOTATKACH: Twórz WSZYSTKIE pytania WYŁĄCZNIE na podstawie poniższego materiału/notatek. NIE dodawaj faktów spoza tekstu! Jeśli notatka jest krótka i pozwala sensownie ułożyć mniej niż ${poolSize} pytań bez lania wody, wygeneruj maksymalną liczbę pytań wynikającą wyłącznie z notatki.`
+      : grounding === 'hybrid' && snippet
+        ? `ŹRÓDŁO WIEDZY: W ok. 75% oprzyj się na poniższych notatkach/materiale, a resztę uzupełnij najważniejszymi zagadnieniami z podstawy programowej dla tego tematu.`
+        : `ŹRÓDŁO WIEDZY: Oprzyj się na polskiej podstawie programowej dla szkoły podstawowej/średniej dla tego przedmiotu i tematu.`;
+
   return [
-    `Stwórz DOKŁADNIE ${poolSize} konkretnych pytań do szybkiej nauki (speedrun) z przedmiotu: ${subject || 'Szkoła'} — Temat: "${topic || 'Sprawdzian'}".`,
+    `Stwórz ${grounding === 'strict-notes' && snippet ? `DO ${poolSize} (celuj w ${poolSize}, jeśli notatka na to pozwala)` : `DOKŁADNIE ${poolSize}`} konkretnych pytań do szybkiej nauki (speedrun) z przedmiotu: ${subject || 'Szkoła'} — Temat: „${topic || 'Sprawdzian'}”.`,
+    groundingRulePl,
+    `Styl pytań: ${focusDescPl[focus]}`,
     `Poziom trudności: ${diffDescPl}`,
-    `Pokryj CAŁY zakres materiału z różnych stron (definicje, daty/wzory, przyczyny i skutki, porównania, typowe pułapki nauczycieli).`,
+    `Długość odpowiedzi: ${lenDescPl[answerLength]}`,
+    describeLanguageMode(languageMode, lang),
+    cleanCustomRule ? `Dodatkowa zasada ucznia (OBOWIĄZKOWA): ${cleanCustomRule}` : '',
     avoidList.length > 0
       ? `NIE powtarzaj poniższych pytań (ułóż wyłącznie nowe): ${avoidList.join(' | ')}`
       : '',
-    `Zwróć WYŁĄCZNIE poprawny kompaktowy JSON (bez komentarzy przed i po) według tego krótkiego schematu, aby wszystkie ${poolSize} pytań zmieściło się w całości:`,
-    `{"title":"${topic || subject}","subject":"${subject || 'Szkoła'}","cards":[{"f":"Krótkie pytanie","b":"Zwięzła dokładna odpowiedź","d":["Błędna opcja 1","Błędna opcja 2","Błędna opcja 3"],"c":"Zdanie z luką {{dokładne słowo}}","tf":"Stwierdzenie prawdziwe LUB podchwytliwie fałszywe","tft":true,"h":"Krótka podpowiedź","ex":"Jednozdaniowe wyjaśnienie","lv":"easy|medium|hard","tp":"Podtemat"}]}`,
+    `Zwróć WYŁĄCZNIE poprawny kompaktowy JSON (bez komentarzy przed i po) według tego krótkiego schematu, aby wszystkie pytania zmieściły się w całości:`,
+    `{"title":"${topic || subject}","subject":"${subject || 'Szkoła'}","cards":[{"f":"Krótkie pytanie","b":"Dokładna odpowiedź","d":["Błędna opcja 1","Błędna opcja 2","Błędna opcja 3"],"c":"Zdanie z luką {{dokładne słowo}}","tf":"Stwierdzenie prawdziwe LUB podchwytliwie fałszywe","tft":true,"h":"Krótka podpowiedź","ex":"Jednozdaniowe wyjaśnienie","lv":"easy|medium|hard","tp":"Podtemat"}]}`,
     `Zasady:`,
     `- Każde pytanie MUSI mieć: f, b, d (3 wiarygodne zmyłki), c (z luką w {{...}}), tf, tft (ok. 50% true i 50% podchwytliwych false), h oraz ex.`,
-    `- Odpowiedzi (b) trzymaj krótkie (1–12 słów), żeby świetnie działały w szybkich quizach i wpisywaniu.`,
-    snippet
-      ? `\nMateriał źródłowy / notatki z lekcji / zakres sprawdzianu:\n${snippet}`
-      : `\nOprzyj się na polskiej podstawie programowej dla szkoły podstawowej/średniej.`,
+    snippet ? `\nMateriał źródłowy / wybrane notatki z lekcji / zakres sprawdzianu:\n${snippet}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1007,3 +1310,299 @@ export function saveSprintReadiness(testId: string, percent: number, todayYmd: s
     // ignore
   }
 }
+
+// ============================================================================
+// 6. SPEEDRUN STUDIO RUN OPTIONS (FILTER, ORDER, SWAP SIDES, CAP, TYPING)
+// ============================================================================
+
+export type SpeedrunRunFilter = 'all' | 'unmastered' | 'weak-first' | 'hard-only';
+export type SpeedrunRunOrder = 'smart' | 'shuffled' | 'original';
+
+export interface SpeedrunRunOptions {
+  filter: SpeedrunRunFilter;
+  order: SpeedrunRunOrder;
+  limit: 0 | 10 | 20 | 35; // 0 = All
+  swapSides: boolean;
+  strictTyping: boolean;
+  calmNoTimer: boolean;
+}
+
+export const DEFAULT_RUN_OPTIONS: SpeedrunRunOptions = {
+  filter: 'all',
+  order: 'smart',
+  limit: 0,
+  swapSides: false,
+  strictTyping: false,
+  calmNoTimer: false,
+};
+
+const RUN_OPTIONS_KEY = 'daybell_speedrun_run_options_v1';
+
+export function loadRunOptions(): SpeedrunRunOptions {
+  try {
+    const raw = localStorage.getItem(RUN_OPTIONS_KEY);
+    if (!raw) return { ...DEFAULT_RUN_OPTIONS };
+    const parsed = JSON.parse(raw) as Partial<SpeedrunRunOptions>;
+    return {
+      filter:
+        parsed.filter === 'unmastered' ||
+        parsed.filter === 'weak-first' ||
+        parsed.filter === 'hard-only'
+          ? parsed.filter
+          : 'all',
+      order:
+        parsed.order === 'shuffled' || parsed.order === 'original' ? parsed.order : 'smart',
+      limit:
+        parsed.limit === 10 || parsed.limit === 20 || parsed.limit === 35 ? parsed.limit : 0,
+      swapSides: Boolean(parsed.swapSides),
+      strictTyping: Boolean(parsed.strictTyping),
+      calmNoTimer: Boolean(parsed.calmNoTimer),
+    };
+  } catch {
+    return { ...DEFAULT_RUN_OPTIONS };
+  }
+}
+
+export function saveRunOptions(opts: SpeedrunRunOptions): void {
+  try {
+    localStorage.setItem(RUN_OPTIONS_KEY, JSON.stringify(opts));
+  } catch {
+    // ignore
+  }
+}
+
+export function applySpeedrunRunOptions(
+  items: SpeedrunItem[],
+  options: SpeedrunRunOptions,
+): SpeedrunItem[] {
+  let list = [...items];
+
+  // 1. Filter
+  if (options.filter === 'unmastered') {
+    const filtered = list.filter((i) => i.masteryLevel !== 'mastered');
+    if (filtered.length > 0) list = filtered;
+  } else if (options.filter === 'hard-only') {
+    const filtered = list.filter(
+      (i) => i.difficulty === 'hard' || i.origin === 'mistake' || i.masteryLevel === 'learning',
+    );
+    if (filtered.length > 0) list = filtered;
+  }
+
+  // 2. Order
+  if (options.order === 'smart' || options.filter === 'weak-first') {
+    const rank = (item: SpeedrunItem): number => {
+      if (item.origin === 'mistake') return 0;
+      if (item.masteryLevel === 'learning') return 1;
+      if (item.masteryLevel === 'new') return 2;
+      return 3;
+    };
+    list.sort((a, b) => rank(a) - rank(b));
+  } else if (options.order === 'shuffled') {
+    list = shuffleList(list);
+  }
+
+  // 3. Session cap
+  if (options.limit > 0 && list.length > options.limit) {
+    list = list.slice(0, options.limit);
+  }
+
+  // 4. Non-destructive Front <-> Back swap (keeps cardId/deckId for mastery write-back!)
+  if (options.swapSides) {
+    list = list.map((item) => ({
+      ...item,
+      front: item.back,
+      back: item.front,
+      // Clear single-direction distractors/cloze so smart distractors regenerate cleanly for the flipped answer
+      distractors: undefined,
+      cloze: undefined,
+    }));
+  }
+
+  return list;
+}
+
+export function evaluateSpeedrunTypedAnswer(
+  input: string,
+  expected: string,
+  strictTyping: boolean,
+): boolean {
+  if (!strictTyping) {
+    return evaluateTypedAnswer(input, expected);
+  }
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  return norm(input) === norm(expected);
+}
+
+// ============================================================================
+// 7. AUTO-SAVED RESUMABLE QUIZ CHECKPOINTS & LIFETIME STATS
+// ============================================================================
+
+export type QuizCheckpointMode =
+  | 'adaptive'
+  | 'blitz'
+  | 'sprint'
+  | 'oral'
+  | 'classic-quiz'
+  | 'sm2-drill';
+
+export interface SavedQuizCheckpoint<T = unknown> {
+  version: 1;
+  mode: QuizCheckpointMode;
+  sourceKey: string;
+  sourceLabel: string;
+  savedAt: number;
+  progressLabel: string;
+  accuracyPct?: number;
+  payload: T;
+}
+
+const CHECKPOINTS_KEY = 'daybell_quiz_checkpoints_v1';
+const STATS_KEY = 'daybell_speedrun_stats_v1';
+
+function readCheckpointMap(): Record<string, SavedQuizCheckpoint> {
+  try {
+    const raw = localStorage.getItem(CHECKPOINTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, SavedQuizCheckpoint>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveQuizCheckpoint<T>(
+  checkpoint: Omit<SavedQuizCheckpoint<T>, 'version' | 'savedAt'>,
+): void {
+  try {
+    const map = readCheckpointMap();
+    map[checkpoint.mode] = {
+      ...checkpoint,
+      version: 1,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(CHECKPOINTS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadQuizCheckpoint<T>(
+  mode: QuizCheckpointMode,
+  sourceKey?: string,
+): SavedQuizCheckpoint<T> | null {
+  const map = readCheckpointMap();
+  const entry = map[mode] as SavedQuizCheckpoint<T> | undefined;
+  if (!entry || entry.version !== 1) return null;
+  if (sourceKey && entry.sourceKey !== sourceKey) return null;
+  // Expire very stale checkpoints (> 14 days)
+  if (Date.now() - entry.savedAt > 14 * 86400000) {
+    clearQuizCheckpoint(mode);
+    return null;
+  }
+  return entry;
+}
+
+export function clearQuizCheckpoint(mode: QuizCheckpointMode): void {
+  try {
+    const map = readCheckpointMap();
+    if (mode in map) {
+      delete map[mode];
+      localStorage.setItem(CHECKPOINTS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function listActiveCheckpoints(): SavedQuizCheckpoint[] {
+  const map = readCheckpointMap();
+  const cutoff = Date.now() - 14 * 86400000;
+  return Object.values(map)
+    .filter((c) => c && c.version === 1 && c.savedAt >= cutoff)
+    .sort((a, b) => b.savedAt - a.savedAt);
+}
+
+export function formatCheckpointAge(savedAt: number, lang: AppLanguage): string {
+  const diffMin = Math.max(0, Math.floor((Date.now() - savedAt) / 60000));
+  if (diffMin < 1) return lang === 'pl' ? 'przed chwilą' : 'just now';
+  if (diffMin < 60) return lang === 'pl' ? `${diffMin} min temu` : `${diffMin}m ago`;
+  const diffHrs = Math.floor(diffMin / 60);
+  if (diffHrs < 24) return lang === 'pl' ? `${diffHrs} godz. temu` : `${diffHrs}h ago`;
+  const diffDays = Math.floor(diffHrs / 24);
+  return lang === 'pl' ? `${diffDays} dn. temu` : `${diffDays}d ago`;
+}
+
+export interface SpeedrunLifetimeStats {
+  totalAnswered: number;
+  totalCorrect: number;
+  bestStreak: number;
+  sessionsCompleted: number;
+  lastStudiedAt: number | null;
+}
+
+export function loadSpeedrunStats(): SpeedrunLifetimeStats {
+  try {
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) {
+      return {
+        totalAnswered: 0,
+        totalCorrect: 0,
+        bestStreak: 0,
+        sessionsCompleted: 0,
+        lastStudiedAt: null,
+      };
+    }
+    const p = JSON.parse(raw) as Partial<SpeedrunLifetimeStats>;
+    return {
+      totalAnswered: typeof p.totalAnswered === 'number' ? p.totalAnswered : 0,
+      totalCorrect: typeof p.totalCorrect === 'number' ? p.totalCorrect : 0,
+      bestStreak: typeof p.bestStreak === 'number' ? p.bestStreak : 0,
+      sessionsCompleted: typeof p.sessionsCompleted === 'number' ? p.sessionsCompleted : 0,
+      lastStudiedAt: typeof p.lastStudiedAt === 'number' ? p.lastStudiedAt : null,
+    };
+  } catch {
+    return {
+      totalAnswered: 0,
+      totalCorrect: 0,
+      bestStreak: 0,
+      sessionsCompleted: 0,
+      lastStudiedAt: null,
+    };
+  }
+}
+
+export function recordSpeedrunAnswer(
+  correct: boolean,
+  currentStreak = 0,
+): SpeedrunLifetimeStats {
+  const stats = loadSpeedrunStats();
+  const next: SpeedrunLifetimeStats = {
+    ...stats,
+    totalAnswered: stats.totalAnswered + 1,
+    totalCorrect: stats.totalCorrect + (correct ? 1 : 0),
+    bestStreak: Math.max(stats.bestStreak, currentStreak),
+    lastStudiedAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(STATS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function recordSpeedrunSessionComplete(): SpeedrunLifetimeStats {
+  const stats = loadSpeedrunStats();
+  const next: SpeedrunLifetimeStats = {
+    ...stats,
+    sessionsCompleted: stats.sessionsCompleted + 1,
+    lastStudiedAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(STATS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+

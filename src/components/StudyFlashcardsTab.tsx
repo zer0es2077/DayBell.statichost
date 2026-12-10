@@ -1,8 +1,11 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardPaste,
   Flame,
   Grid2x2,
@@ -13,13 +16,16 @@ import {
   QrCode,
   Rocket,
   RotateCw,
+  SlidersHorizontal,
   Sparkles,
   TextCursorInput,
   Trash2,
+  Wand2,
   Zap,
 } from 'lucide-react';
 import type {
   AppLanguage,
+  CardDifficulty,
   ExamSyllabusTopic,
   FlashcardDeck,
   FlashcardItem,
@@ -27,6 +33,7 @@ import type {
   SchoolTest,
   SharedPackPayload,
   Sm2Rating,
+  SpeedrunLaunchRequest,
   SubjectNote,
 } from '../types';
 import { tr } from '../utils/i18n';
@@ -36,13 +43,28 @@ import {
 } from '../utils/studyEngines';
 import {
   buildQuizFromDeck,
-  evaluateTypedAnswer,
   type QuizQuestion,
 } from '../utils/studentOsEngines';
 import {
+  applySpeedrunRunOptions,
   assembleSpeedrunMaterial,
   cardToSpeedrunItem,
+  clearQuizCheckpoint,
+  evaluateSpeedrunTypedAnswer,
+  formatCheckpointAge,
+  loadQuizCheckpoint,
+  loadRunOptions,
+  loadSpeedrunStats,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
+  saveQuizCheckpoint,
+  saveRunOptions,
+  type SavedQuizCheckpoint,
+  type SpeedrunAppendStrategy,
   type SpeedrunItem,
+  type SpeedrunRunFilter,
+  type SpeedrunRunOptions,
+  type SpeedrunRunOrder,
   type SpeedrunSourceId,
 } from '../utils/speedrunEngines';
 import {
@@ -64,6 +86,21 @@ type FlashcardWorkspaceMode = 'studio' | 'sprint' | 'sm2' | 'quiz' | 'mistakes';
 type StudioDrillMode = 'adaptive' | 'match' | 'blitz' | 'cram' | 'oral';
 type QuizFormat = 'mc' | 'typed' | 'blurting';
 
+interface Sm2CheckpointPayload {
+  deckId: string;
+  drillQueue: string[];
+  drillCompletedCount: number;
+}
+
+interface ClassicQuizCheckpointPayload {
+  quizDeckId: string;
+  quizFormat: QuizFormat;
+  quizQuestions: QuizQuestion[];
+  quizIndex: number;
+  quizScore: number;
+  quizMissedItems: Array<{ prompt: string; correctAnswer: string; userAnswer: string }>;
+}
+
 interface StudyFlashcardsTabProps {
   lang: AppLanguage;
   todayYmd: string;
@@ -74,6 +111,8 @@ interface StudyFlashcardsTabProps {
   syllabi?: ExamSyllabusTopic[];
   mistakeLogs: MistakeLogEntry[];
   ownerAiToken?: string | null;
+  launchRequest?: SpeedrunLaunchRequest | null;
+  onConsumeLaunchRequest?: () => void;
   onSaveDecks: (decks: FlashcardDeck[]) => void;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
   onSharePack: (payload: SharedPackPayload) => void;
@@ -89,6 +128,8 @@ export function StudyFlashcardsTab({
   syllabi = [],
   mistakeLogs,
   ownerAiToken = null,
+  launchRequest = null,
+  onConsumeLaunchRequest,
   onSaveDecks,
   onSaveMistakeLogs,
   onSharePack,
@@ -98,6 +139,22 @@ export function StudyFlashcardsTab({
   const [studioSourceId, setStudioSourceId] = useState<SpeedrunSourceId>(() =>
     decks[0] ? `deck:${decks[0].id}` : notes.length > 0 ? 'notes-terms' : 'all-due',
   );
+
+  // Speedrun Studio run controls & lifetime stats
+  const [runOptions, setRunOptions] = useState<SpeedrunRunOptions>(() => loadRunOptions());
+  const [showRunOptions, setShowRunOptions] = useState(false);
+  const [statsTick, setStatsTick] = useState(0);
+  const bumpStats = useCallback(() => setStatsTick((t) => t + 1), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lifetimeStats = useMemo(() => loadSpeedrunStats(), [statsTick]);
+
+  const updateRunOptions = (patch: Partial<SpeedrunRunOptions>) => {
+    setRunOptions((prev) => {
+      const next = { ...prev, ...patch };
+      saveRunOptions(next);
+      return next;
+    });
+  };
 
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(decks[0]?.id ?? null);
   const [creatingDeck, setCreatingDeck] = useState(false);
@@ -109,18 +166,42 @@ export function StudyFlashcardsTab({
   const [cardFront, setCardFront] = useState('');
   const [cardBack, setCardBack] = useState('');
 
+  // Inline expandable & editable card state inside Decks & SM-2
+  const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+  const [editFront, setEditFront] = useState('');
+  const [editBack, setEditBack] = useState('');
+  const [editHint, setEditHint] = useState('');
+  const [editExplanation, setEditExplanation] = useState('');
+  const [editD0, setEditD0] = useState('');
+  const [editD1, setEditD1] = useState('');
+  const [editD2, setEditD2] = useState('');
+  const [editCloze, setEditCloze] = useState('');
+  const [editTfStatement, setEditTfStatement] = useState('');
+  const [editTfIsTrue, setEditTfIsTrue] = useState(true);
+  const [editTopic, setEditTopic] = useState('');
+  const [editDifficulty, setEditDifficulty] = useState<CardDifficulty | ''>('');
+
   // Unified Speedrun Pack Creator Modal (Self-AI 20-75+, Built-in Gemini + Photo, Quizlet/Bulk)
   const [packCreatorOpen, setPackCreatorOpen] = useState(false);
   const [packCreatorTab, setPackCreatorTab] = useState<PackCreatorInitialTab>('self-ai');
   const [packCreatorDeckId, setPackCreatorDeckId] = useState<string | null>(null);
+  const [packCreatorNoteId, setPackCreatorNoteId] = useState<string | null>(null);
+  const [packCreatorTestId, setPackCreatorTestId] = useState<string | null>(null);
+  const [packCreatorStrictNotes, setPackCreatorStrictNotes] = useState(false);
+  const [packCreatorAppendStrategy, setPackCreatorAppendStrategy] =
+    useState<SpeedrunAppendStrategy>('add-new');
 
-  // Active SM-2 drill state
+  // Active SM-2 drill state & saved checkpoint
   const [drillingDeckId, setDrillingDeckId] = useState<string | null>(null);
   const [drillQueue, setDrillQueue] = useState<string[]>([]);
   const [flipped, setFlipped] = useState(false);
   const [drillCompletedCount, setDrillCompletedCount] = useState(0);
+  const [savedSm2Checkpoint, setSavedSm2Checkpoint] =
+    useState<SavedQuizCheckpoint<Sm2CheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<Sm2CheckpointPayload>('sm2-drill'),
+    );
 
-  // Practice Quiz state
+  // Practice Quiz state & saved checkpoint
   const [quizDeckId, setQuizDeckId] = useState<string>(decks[0]?.id ?? '');
   const [quizFormat, setQuizFormat] = useState<QuizFormat>('mc');
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
@@ -135,6 +216,10 @@ export function StudyFlashcardsTab({
   const [quizWasCorrect, setQuizWasCorrect] = useState<boolean | null>(null);
   const [quizMissedItems, setQuizMissedItems] = useState<Array<{ prompt: string; correctAnswer: string; userAnswer: string }>>([]);
   const [savedMistakeKeys, setSavedMistakeKeys] = useState<Record<string, boolean>>({});
+  const [savedQuizCheckpoint, setSavedQuizCheckpoint] =
+    useState<SavedQuizCheckpoint<ClassicQuizCheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<ClassicQuizCheckpointPayload>('classic-quiz'),
+    );
 
   // Mistake Log state
   const [mistakeStatusFilter, setMistakeStatusFilter] = useState<'all' | 'review' | 'mastered'>('review');
@@ -211,6 +296,21 @@ export function StudyFlashcardsTab({
     [effectiveStudioSourceId, todayYmd, decks, tests, notes, syllabi, mistakeLogs, lang],
   );
 
+  const transformedStudioItems = useMemo(
+    () => applySpeedrunRunOptions(assembledStudioPack.items, runOptions),
+    [assembledStudioPack.items, runOptions],
+  );
+
+  const runOptionsKey = `${runOptions.filter}-${runOptions.order}-${runOptions.limit}-${runOptions.swapSides ? 'sw' : 'ns'}`;
+
+  const activeRunControlCount =
+    (runOptions.filter !== 'all' ? 1 : 0) +
+    (runOptions.order !== 'smart' ? 1 : 0) +
+    (runOptions.limit !== 0 ? 1 : 0) +
+    (runOptions.swapSides ? 1 : 0) +
+    (runOptions.strictTyping ? 1 : 0) +
+    (runOptions.calmNoTimer ? 1 : 0);
+
   const allDeckFallbackPool = useMemo<SpeedrunItem[]>(
     () => decks.flatMap((d) => d.cards.map((c) => cardToSpeedrunItem(c, d))),
     [decks],
@@ -269,7 +369,68 @@ export function StudyFlashcardsTab({
     setCardBack('');
   };
 
+  const toggleExpandCard = (card: FlashcardItem) => {
+    if (expandedCardId === card.id) {
+      setExpandedCardId(null);
+      return;
+    }
+    setExpandedCardId(card.id);
+    setEditFront(card.front);
+    setEditBack(card.back);
+    setEditHint(card.hint ?? '');
+    setEditExplanation(card.explanation ?? '');
+    setEditD0(card.distractors?.[0] ?? '');
+    setEditD1(card.distractors?.[1] ?? '');
+    setEditD2(card.distractors?.[2] ?? '');
+    setEditCloze(card.cloze ?? '');
+    setEditTfStatement(card.tfStatement ?? '');
+    setEditTfIsTrue(card.tfIsTrue ?? true);
+    setEditTopic(card.topic ?? '');
+    setEditDifficulty(card.difficulty ?? '');
+  };
+
+  const handleSaveExpandedCard = (deckId: string, cardId: string) => {
+    const cleanFront = editFront.trim();
+    const cleanBack = editBack.trim();
+    if (!cleanFront || !cleanBack) return;
+    const distractors = [editD0, editD1, editD2]
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.toLowerCase() !== cleanBack.toLowerCase());
+    const cleanCloze = editCloze.trim();
+    const cleanTf = editTfStatement.trim();
+
+    onSaveDecks(
+      decks.map((d) =>
+        d.id === deckId
+          ? {
+              ...d,
+              cards: d.cards.map((c) =>
+                c.id === cardId
+                  ? {
+                      ...c,
+                      front: cleanFront,
+                      back: cleanBack,
+                      hint: editHint.trim() || undefined,
+                      explanation: editExplanation.trim() || undefined,
+                      distractors: distractors.length > 0 ? distractors : undefined,
+                      cloze: cleanCloze && /\{\{.+?\}\}/.test(cleanCloze) ? cleanCloze : undefined,
+                      tfStatement: cleanTf || undefined,
+                      tfIsTrue: cleanTf ? editTfIsTrue : undefined,
+                      topic: editTopic.trim() || undefined,
+                      difficulty: editDifficulty || undefined,
+                    }
+                  : c,
+              ),
+              updatedAt: new Date().toISOString(),
+            }
+          : d,
+      ),
+    );
+    setExpandedCardId(null);
+  };
+
   const handleDeleteCard = (deckId: string, cardId: string) => {
+    if (expandedCardId === cardId) setExpandedCardId(null);
     onSaveDecks(
       decks.map((d) =>
         d.id === deckId
@@ -288,6 +449,8 @@ export function StudyFlashcardsTab({
     if (drillingDeckId === deckId) {
       setDrillingDeckId(null);
       setDrillQueue([]);
+      clearQuizCheckpoint('sm2-drill');
+      setSavedSm2Checkpoint(null);
     }
   };
 
@@ -295,11 +458,57 @@ export function StudyFlashcardsTab({
     const due = allCards ? deck.cards : getDueCardsForDeck(deck, todayYmd);
     const pool = due.length > 0 ? due : deck.cards;
     if (pool.length === 0) return;
+    clearQuizCheckpoint('sm2-drill');
+    setSavedSm2Checkpoint(null);
     setDrillingDeckId(deck.id);
     setDrillQueue(pool.map((c) => c.id));
     setFlipped(false);
     setDrillCompletedCount(0);
   };
+
+  const handleResumeSm2Drill = () => {
+    if (!savedSm2Checkpoint) return;
+    const p = savedSm2Checkpoint.payload;
+    const targetDeck = decks.find((d) => d.id === p.deckId);
+    if (!targetDeck) {
+      clearQuizCheckpoint('sm2-drill');
+      setSavedSm2Checkpoint(null);
+      return;
+    }
+    const validIds = new Set(targetDeck.cards.map((c) => c.id));
+    const filteredQueue = p.drillQueue.filter((id) => validIds.has(id));
+    if (filteredQueue.length === 0) {
+      clearQuizCheckpoint('sm2-drill');
+      setSavedSm2Checkpoint(null);
+      return;
+    }
+    setDrillingDeckId(targetDeck.id);
+    setDrillQueue(filteredQueue);
+    setDrillCompletedCount(p.drillCompletedCount);
+    setFlipped(false);
+  };
+
+  // Auto-save SM-2 drill checkpoint whenever drilling
+  useEffect(() => {
+    if (drillingDeck && drillQueue.length > 0) {
+      const total = drillCompletedCount + drillQueue.length;
+      saveQuizCheckpoint<Sm2CheckpointPayload>({
+        mode: 'sm2-drill',
+        sourceKey: drillingDeck.id,
+        sourceLabel: `${drillingDeck.subject}: ${drillingDeck.title}`,
+        progressLabel: tr(
+          lang,
+          `Powtórzono ${drillCompletedCount}/${total}`,
+          `Reviewed ${drillCompletedCount}/${total}`,
+        ),
+        payload: {
+          deckId: drillingDeck.id,
+          drillQueue,
+          drillCompletedCount,
+        },
+      });
+    }
+  }, [drillingDeck, drillQueue, drillCompletedCount, lang]);
 
   const handleRateCard = (rating: Sm2Rating) => {
     if (!drillingDeck || !activeDrillCard) return;
@@ -315,6 +524,8 @@ export function StudyFlashcardsTab({
           : d,
       ),
     );
+    recordSpeedrunAnswer(rating !== 'again');
+    bumpStats();
 
     const rest = drillQueue.slice(1);
     if (rating === 'again') {
@@ -322,18 +533,50 @@ export function StudyFlashcardsTab({
     } else {
       setDrillQueue(rest);
       setDrillCompletedCount((n) => n + 1);
+      if (rest.length === 0) {
+        clearQuizCheckpoint('sm2-drill');
+        setSavedSm2Checkpoint(null);
+        recordSpeedrunSessionComplete();
+        bumpStats();
+      }
     }
     setFlipped(false);
   };
 
   const openPackCreator = useCallback(
-    (initialTab: PackCreatorInitialTab = 'self-ai', deckId: string | null = null) => {
+    (
+      initialTab: PackCreatorInitialTab = 'self-ai',
+      deckId: string | null = null,
+      opts?: {
+        noteId?: string | null;
+        testId?: string | null;
+        strictNotes?: boolean;
+        appendStrategy?: SpeedrunAppendStrategy;
+      },
+    ) => {
       setPackCreatorTab(initialTab);
       setPackCreatorDeckId(deckId);
+      setPackCreatorNoteId(opts?.noteId ?? null);
+      setPackCreatorTestId(opts?.testId ?? null);
+      setPackCreatorStrictNotes(Boolean(opts?.strictNotes));
+      setPackCreatorAppendStrategy(opts?.appendStrategy ?? 'add-new');
       setPackCreatorOpen(true);
     },
     [],
   );
+
+  // Consume external 1-click Speedrun launch requests (e.g. from Lesson Notes)
+  useEffect(() => {
+    if (!launchRequest) return;
+    setMode('studio');
+    openPackCreator(launchRequest.tab ?? 'self-ai', launchRequest.deckId ?? null, {
+      noteId: launchRequest.noteId ?? null,
+      testId: launchRequest.testId ?? null,
+      strictNotes: launchRequest.strictNotes ?? false,
+      appendStrategy: launchRequest.appendStrategy ?? 'add-new',
+    });
+    onConsumeLaunchRequest?.();
+  }, [launchRequest, openPackCreator, onConsumeLaunchRequest]);
 
   const handleMarkSpeedrunResult = useCallback(
     (item: SpeedrunItem, mastered: boolean) => {
@@ -364,6 +607,8 @@ export function StudyFlashcardsTab({
   const startQuiz = (targetDeck?: FlashcardDeck) => {
     const deckToUse = targetDeck ?? activeQuizDeck;
     if (!deckToUse || deckToUse.cards.length === 0) return;
+    clearQuizCheckpoint('classic-quiz');
+    setSavedQuizCheckpoint(null);
     const built = buildQuizFromDeck(deckToUse, decks, 20);
     if (built.length === 0) return;
     setQuizDeckId(deckToUse.id);
@@ -381,6 +626,61 @@ export function StudyFlashcardsTab({
     setSavedMistakeKeys({});
   };
 
+  const handleResumeClassicQuiz = () => {
+    if (!savedQuizCheckpoint) return;
+    const p = savedQuizCheckpoint.payload;
+    setQuizDeckId(p.quizDeckId);
+    setQuizFormat(p.quizFormat);
+    setQuizQuestions(p.quizQuestions);
+    setQuizIndex(p.quizIndex);
+    setQuizScore(p.quizScore);
+    setQuizMissedItems(p.quizMissedItems);
+    setQuizSelectedOption(null);
+    setQuizTypedInput('');
+    setQuizBlurtingInput('');
+    setQuizRevealed(false);
+    setQuizWasCorrect(null);
+    setQuizFinished(false);
+    setQuizActive(true);
+  };
+
+  // Auto-save Classic Quiz checkpoint
+  useEffect(() => {
+    if (quizActive && quizQuestions.length > 0) {
+      const answeredCount = quizIndex + (quizRevealed ? 1 : 0);
+      const accuracyPct =
+        answeredCount > 0 ? Math.round((quizScore / answeredCount) * 100) : undefined;
+      saveQuizCheckpoint<ClassicQuizCheckpointPayload>({
+        mode: 'classic-quiz',
+        sourceKey: quizDeckId,
+        sourceLabel: activeQuizDeck
+          ? `${activeQuizDeck.subject}: ${activeQuizDeck.title}`
+          : tr(lang, 'Quiz', 'Quiz'),
+        progressLabel: `${tr(lang, 'Pytanie', 'Q')} ${quizIndex + 1}/${quizQuestions.length}`,
+        accuracyPct,
+        payload: {
+          quizDeckId,
+          quizFormat,
+          quizQuestions,
+          quizIndex,
+          quizScore,
+          quizMissedItems,
+        },
+      });
+    }
+  }, [
+    quizActive,
+    quizQuestions,
+    quizIndex,
+    quizScore,
+    quizMissedItems,
+    quizRevealed,
+    quizDeckId,
+    quizFormat,
+    activeQuizDeck,
+    lang,
+  ]);
+
   const currentQuestion = quizQuestions[quizIndex] ?? null;
 
   const submitMultipleChoice = (option: string) => {
@@ -389,6 +689,8 @@ export function StudyFlashcardsTab({
     setQuizSelectedOption(option);
     setQuizRevealed(true);
     setQuizWasCorrect(correct);
+    recordSpeedrunAnswer(correct);
+    bumpStats();
     if (correct) {
       setQuizScore((s) => s + 1);
     } else {
@@ -406,9 +708,15 @@ export function StudyFlashcardsTab({
   const submitTypedQuiz = (e: FormEvent) => {
     e.preventDefault();
     if (!currentQuestion || quizRevealed || !quizTypedInput.trim()) return;
-    const correct = evaluateTypedAnswer(quizTypedInput, currentQuestion.correctAnswer);
+    const correct = evaluateSpeedrunTypedAnswer(
+      quizTypedInput,
+      currentQuestion.correctAnswer,
+      runOptions.strictTyping,
+    );
     setQuizRevealed(true);
     setQuizWasCorrect(correct);
+    recordSpeedrunAnswer(correct);
+    bumpStats();
     if (correct) {
       setQuizScore((s) => s + 1);
     } else {
@@ -426,6 +734,8 @@ export function StudyFlashcardsTab({
   const gradeBlurtingSelf = (knewIt: boolean) => {
     if (!currentQuestion) return;
     setQuizWasCorrect(knewIt);
+    recordSpeedrunAnswer(knewIt);
+    bumpStats();
     if (knewIt) {
       setQuizScore((s) => s + 1);
     } else {
@@ -443,6 +753,10 @@ export function StudyFlashcardsTab({
 
   const advanceQuizQuestion = () => {
     if (quizIndex + 1 >= quizQuestions.length) {
+      clearQuizCheckpoint('classic-quiz');
+      setSavedQuizCheckpoint(null);
+      recordSpeedrunSessionComplete();
+      bumpStats();
       setQuizFinished(true);
       setQuizActive(false);
     } else {
@@ -542,12 +856,13 @@ export function StudyFlashcardsTab({
           <button
             type="button"
             onClick={() => {
+              setSavedSm2Checkpoint(loadQuizCheckpoint<Sm2CheckpointPayload>('sm2-drill'));
               setDrillingDeckId(null);
               setDrillQueue([]);
             }}
             className="min-h-[40px] px-3 text-xs font-semibold text-slate-600 dark:text-zinc-300 border border-slate-200 dark:border-zinc-800 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
-            {tr(lang, 'Zakończ', 'Finish')}
+            {drillQueue.length > 0 ? tr(lang, 'Zapisz i wyjdź', 'Save & Exit') : tr(lang, 'Zakończ', 'Finish')}
           </button>
         </div>
 
@@ -779,21 +1094,53 @@ export function StudyFlashcardsTab({
                   </select>
                 </div>
 
-                {/* Unboxed mastery summary */}
+                {/* Unboxed mastery + active run + lifetime stats summary */}
                 <p className="text-xs text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
                   <strong className="text-slate-900 dark:text-zinc-100">
-                    {assembledStudioPack.items.length}
-                  </strong>{' '}
-                  {tr(lang, 'pytań w puli', 'items in pool')} ·{' '}
+                    {transformedStudioItems.length}
+                  </strong>
+                  {transformedStudioItems.length !== assembledStudioPack.items.length
+                    ? `/${assembledStudioPack.items.length}`
+                    : ''}{' '}
+                  {tr(lang, 'aktywnych', 'active')} ·{' '}
                   {tr(lang, 'Nowe', 'New')} {assembledStudioPack.mastery.newCount} ·{' '}
                   {tr(lang, 'W trakcie', 'Learning')} {assembledStudioPack.mastery.learningCount} ·{' '}
                   <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                     {tr(lang, 'Opanowane', 'Mastered')} {assembledStudioPack.mastery.masteredCount}
                   </span>
+                  {runOptions.swapSides && (
+                    <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                      {' '}· {tr(lang, 'Odwrócone strony', 'Swapped')}
+                    </span>
+                  )}
+                  {lifetimeStats.totalAnswered > 0 && (
+                    <span>
+                      {' '}· {tr(lang, 'Łącznie', 'Total')} {lifetimeStats.totalAnswered} (
+                      {Math.round(
+                        (lifetimeStats.totalCorrect / Math.max(1, lifetimeStats.totalAnswered)) * 100,
+                      )}
+                      %{lifetimeStats.bestStreak >= 2 ? ` · ${lifetimeStats.bestStreak}x` : ''})
+                    </span>
+                  )}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowRunOptions((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                    showRunOptions || activeRunControlCount > 0
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/35 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-200 hover:border-blue-500'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>
+                    {tr(lang, 'Opcje rundy', 'Run Options')}
+                    {activeRunControlCount > 0 ? ` (${activeRunControlCount})` : ''}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() =>
@@ -811,6 +1158,106 @@ export function StudyFlashcardsTab({
                 </button>
               </div>
             </div>
+
+            {/* Collapsible Run Controls Strip */}
+            {showRunOptions && (
+              <div className="pt-3 border-t border-slate-100 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                    {tr(lang, 'Filtr kart', 'Card filter')}
+                  </label>
+                  <select
+                    value={runOptions.filter}
+                    onChange={(e) => updateRunOptions({ filter: e.target.value as SpeedrunRunFilter })}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-900 dark:text-zinc-100"
+                  >
+                    <option value="all">{tr(lang, 'Wszystkie karty', 'All items')}</option>
+                    <option value="unmastered">{tr(lang, 'Tylko nieopanowane', 'Unmastered only')}</option>
+                    <option value="weak-first">{tr(lang, 'Najsłabsze najpierw', 'Weakest first')}</option>
+                    <option value="hard-only">{tr(lang, 'Tylko trudne / błędy', 'Hard & mistakes only')}</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                    {tr(lang, 'Kolejność', 'Card order')}
+                  </label>
+                  <select
+                    value={runOptions.order}
+                    onChange={(e) => updateRunOptions({ order: e.target.value as SpeedrunRunOrder })}
+                    className="w-full min-h-[38px] px-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-900 dark:text-zinc-100"
+                  >
+                    <option value="smart">{tr(lang, 'Inteligentna (błędy -> nowe)', 'Smart priority')}</option>
+                    <option value="shuffled">{tr(lang, 'Losowa (tasowanie)', 'Shuffled')}</option>
+                    <option value="original">{tr(lang, 'Oryginalna kolejność', 'Original order')}</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block font-semibold text-slate-600 dark:text-zinc-400">
+                    {tr(lang, 'Limit sesji', 'Session cap')}
+                  </span>
+                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800">
+                    {([10, 20, 35, 0] as const).map((cap) => (
+                      <button
+                        key={cap}
+                        type="button"
+                        onClick={() => updateRunOptions({ limit: cap })}
+                        className={`min-h-[34px] rounded-lg font-mono font-bold transition-colors ${
+                          runOptions.limit === cap
+                            ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-50 shadow-xs'
+                            : 'text-slate-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {cap === 0 ? tr(lang, 'Max', 'All') : cap}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block font-semibold text-slate-600 dark:text-zinc-400">
+                    {tr(lang, 'Szybkie przełączniki', 'Quick toggles')}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateRunOptions({ swapSides: !runOptions.swapSides })}
+                      className={`min-h-[34px] px-2.5 rounded-lg border font-semibold inline-flex items-center gap-1 transition-colors ${
+                        runOptions.swapSides
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-3 h-3" />
+                      <span>{tr(lang, 'Przód↔Tył', 'Swap')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateRunOptions({ strictTyping: !runOptions.strictTyping })}
+                      className={`min-h-[34px] px-2.5 rounded-lg border font-semibold transition-colors ${
+                        runOptions.strictTyping
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {tr(lang, 'Ścisłe znaki', 'Strict typing')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateRunOptions({ calmNoTimer: !runOptions.calmNoTimer })}
+                      className={`min-h-[34px] px-2.5 rounded-lg border font-semibold transition-colors ${
+                        runOptions.calmNoTimer
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {tr(lang, 'Bez timera', 'No timer')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 5-Mode Speedrun Drill Picker */}
             <div
@@ -895,39 +1342,47 @@ export function StudyFlashcardsTab({
           {/* Active Speedrun Studio Drill Panel */}
           {studioMode === 'adaptive' && (
             <AdaptiveLearnPanel
-              key={`adaptive-${effectiveStudioSourceId}`}
+              key={`adaptive-${effectiveStudioSourceId}-${runOptionsKey}`}
               lang={lang}
+              sourceKey={effectiveStudioSourceId}
               sourceLabel={assembledStudioPack.sourceLabel}
-              items={assembledStudioPack.items}
+              items={transformedStudioItems}
               fallbackPool={allDeckFallbackPool}
               mistakeLogs={mistakeLogs}
+              strictTyping={runOptions.strictTyping}
               onSaveMistakeLogs={onSaveMistakeLogs}
               onMarkItemResult={handleMarkSpeedrunResult}
               onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+              onStatsChange={bumpStats}
             />
           )}
 
           {studioMode === 'match' && (
             <RapidMatchGridPanel
-              key={`match-${effectiveStudioSourceId}`}
+              key={`match-${effectiveStudioSourceId}-${runOptionsKey}`}
               lang={lang}
               sourceKey={effectiveStudioSourceId}
               sourceLabel={assembledStudioPack.sourceLabel}
-              items={assembledStudioPack.items}
+              items={transformedStudioItems}
+              calmNoTimer={runOptions.calmNoTimer}
               onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+              onStatsChange={bumpStats}
             />
           )}
 
           {studioMode === 'blitz' && (
             <ClozeTrueFalseBlitzPanel
-              key={`blitz-${effectiveStudioSourceId}`}
+              key={`blitz-${effectiveStudioSourceId}-${runOptionsKey}`}
               lang={lang}
+              sourceKey={effectiveStudioSourceId}
               sourceLabel={assembledStudioPack.sourceLabel}
-              items={assembledStudioPack.items}
+              items={transformedStudioItems}
               fallbackPool={allDeckFallbackPool}
               mistakeLogs={mistakeLogs}
+              strictTyping={runOptions.strictTyping}
               onSaveMistakeLogs={onSaveMistakeLogs}
               onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+              onStatsChange={bumpStats}
             />
           )}
 
@@ -945,12 +1400,14 @@ export function StudyFlashcardsTab({
 
           {studioMode === 'oral' && (
             <AudioOralDrillPanel
-              key={`oral-${effectiveStudioSourceId}`}
+              key={`oral-${effectiveStudioSourceId}-${runOptionsKey}`}
               lang={lang}
+              sourceKey={effectiveStudioSourceId}
               sourceLabel={assembledStudioPack.sourceLabel}
-              items={assembledStudioPack.items}
+              items={transformedStudioItems}
               onMarkItemResult={handleMarkSpeedrunResult}
               onOpenPackCreator={() => openPackCreator('self-ai', selectedDeck?.id ?? null)}
+              onStatsChange={bumpStats}
             />
           )}
         </div>
@@ -967,17 +1424,56 @@ export function StudyFlashcardsTab({
           syllabi={syllabi}
           mistakeLogs={mistakeLogs}
           fallbackPool={allDeckFallbackPool}
+          strictTyping={runOptions.strictTyping}
           onSaveMistakeLogs={onSaveMistakeLogs}
           onMarkItemResult={handleMarkSpeedrunResult}
-          onOpenPackCreatorForTest={() => openPackCreator('self-ai', null)}
+          onOpenPackCreatorForTest={(testId) =>
+            openPackCreator('self-ai', null, { testId })
+          }
+          onStatsChange={bumpStats}
         />
       )}
 
       {/* MODE 1: SM-2 FLASHCARDS */}
       {mode === 'sm2' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Deck Directory */}
-          <section className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+        <div className="space-y-4">
+          {savedSm2Checkpoint && decks.some((d) => d.id === savedSm2Checkpoint.payload.deckId) && (
+            <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                  {tr(lang, 'Zapisana powtórka SM-2', 'Saved SM-2 session')} ·{' '}
+                  <span className="font-semibold">{savedSm2Checkpoint.sourceLabel}</span>
+                </div>
+                <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                  {savedSm2Checkpoint.progressLabel} · {formatCheckpointAge(savedSm2Checkpoint.savedAt, lang)}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearQuizCheckpoint('sm2-drill');
+                    setSavedSm2Checkpoint(null);
+                  }}
+                  className="px-3 min-h-[38px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+                >
+                  {tr(lang, 'Odrzuć', 'Discard')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResumeSm2Drill}
+                  className="px-4 min-h-[38px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'Wznów powtórkę', 'Resume Drill')}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: Deck Directory */}
+            <section className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
@@ -1168,12 +1664,28 @@ export function StudyFlashcardsTab({
                     </button>
                     <button
                       type="button"
-                      onClick={() => openPackCreator('self-ai', selectedDeck.id)}
+                      onClick={() =>
+                        openPackCreator('self-ai', selectedDeck.id, { appendStrategy: 'add-new' })
+                      }
                       className="inline-flex items-center gap-1.5 min-h-[42px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                      <span>{tr(lang, '+ Dogeneruj', '+ Stack AI')}</span>
+                      <span>{tr(lang, '+ Dogeneruj', '+ Expand AI')}</span>
                     </button>
+                    {selectedDeck.cards.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openPackCreator('self-ai', selectedDeck.id, {
+                            appendStrategy: 'enrich-existing',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 min-h-[42px] px-3 text-xs font-semibold text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-800 hover:border-blue-500 rounded-xl whitespace-nowrap"
+                      >
+                        <Wand2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>{tr(lang, 'Wzbogać fiszki', 'Enrich Cards')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={selectedDeck.cards.length === 0}
@@ -1233,33 +1745,240 @@ export function StudyFlashcardsTab({
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {selectedDeck.cards.map((card) => (
-                      <div key={card.id} className="py-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                            {card.front}
+                    {selectedDeck.cards.map((card) => {
+                      const isExpanded = expandedCardId === card.id;
+                      const richMarkers: string[] = [];
+                      if (card.distractors?.length) {
+                        richMarkers.push(
+                          tr(lang, `${card.distractors.length} zmyłki`, `${card.distractors.length} distractors`),
+                        );
+                      }
+                      if (card.cloze) richMarkers.push('Cloze');
+                      if (card.tfStatement) richMarkers.push(tr(lang, 'P/F', 'T/F'));
+                      if (card.hint) richMarkers.push(tr(lang, 'Podpowiedź', 'Hint'));
+                      if (card.difficulty) richMarkers.push(card.difficulty);
+
+                      return (
+                        <div key={card.id} className="py-3 space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandCard(card)}
+                              className="flex-1 min-w-0 text-left space-y-0.5 group"
+                            >
+                              <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                                {card.front}
+                              </div>
+                              <div className="text-xs text-slate-600 dark:text-zinc-400">
+                                {card.back}
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-zinc-500">
+                                {tr(lang, 'Powtórka:', 'Next:')} {card.nextReviewDate} ·{' '}
+                                {card.intervalDays}d
+                                {richMarkers.length > 0 ? ` · ${richMarkers.join(' · ')}` : ''}
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpandCard(card)}
+                                aria-label={
+                                  isExpanded
+                                    ? tr(lang, 'Zwiń fiszkę', 'Collapse card')
+                                    : tr(lang, 'Rozwiń i edytuj fiszkę', 'Expand & edit card')
+                                }
+                                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg"
+                              >
+                                {isExpanded ? (
+                                  <ChevronUp className="h-4 w-4" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCard(selectedDeck.id, card.id)}
+                                aria-label={tr(lang, 'Usuń fiszkę', 'Delete card')}
+                                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          <div className="text-xs text-slate-600 dark:text-zinc-400">{card.back}</div>
-                          <div className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-zinc-500">
-                            {tr(lang, 'Następna powtórka:', 'Next review:')} {card.nextReviewDate} ·{' '}
-                            {tr(lang, `Interwał ${card.intervalDays}d`, `Interval ${card.intervalDays}d`)}
-                          </div>
+
+                          {/* Inline Expanded Flashcard Editor */}
+                          {isExpanded && (
+                            <div className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-3 text-xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Przód (pytanie)', 'Front (question)')}
+                                  </label>
+                                  <textarea
+                                    rows={2}
+                                    value={editFront}
+                                    onChange={(e) => setEditFront(e.target.value)}
+                                    className="w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Tył (odpowiedź)', 'Back (answer)')}
+                                  </label>
+                                  <textarea
+                                    rows={2}
+                                    value={editBack}
+                                    onChange={(e) => setEditBack(e.target.value)}
+                                    className="w-full p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Podpowiedź (opcjonalna)', 'Hint (optional)')}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editHint}
+                                    onChange={(e) => setEditHint(e.target.value)}
+                                    className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Wyjaśnienie (po odpowiedzi)', 'Explanation (after reveal)')}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editExplanation}
+                                    onChange={(e) => setEditExplanation(e.target.value)}
+                                    className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                  {tr(lang, '3 błędne opcje do ABCD (dystraktory)', '3 MC distractors (wrong options)')}
+                                </label>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <input
+                                    type="text"
+                                    value={editD0}
+                                    onChange={(e) => setEditD0(e.target.value)}
+                                    placeholder={tr(lang, 'Zmyłka 1', 'Distractor 1')}
+                                    className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editD1}
+                                    onChange={(e) => setEditD1(e.target.value)}
+                                    placeholder={tr(lang, 'Zmyłka 2', 'Distractor 2')}
+                                    className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editD2}
+                                    onChange={(e) => setEditD2(e.target.value)}
+                                    placeholder={tr(lang, 'Zmyłka 3', 'Distractor 3')}
+                                    className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Zdanie z luką {{słowo}} (Cloze)', 'Cloze sentence with {{blank}}')}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={editCloze}
+                                    onChange={(e) => setEditCloze(e.target.value)}
+                                    placeholder={tr(lang, 'np. Bitwa pod Grunwaldem odbyła się w {{1410}} r.', 'e.g. Mitochondria produce {{ATP}} energy.')}
+                                    className="w-full min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="block font-semibold text-slate-600 dark:text-zinc-400">
+                                    {tr(lang, 'Stwierdzenie Prawda / Fałsz', 'True / False statement')}
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editTfStatement}
+                                      onChange={(e) => setEditTfStatement(e.target.value)}
+                                      placeholder={tr(lang, 'Zdanie do trybu P/F', 'Statement for T/F Blitz')}
+                                      className="flex-1 min-h-[38px] px-3 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditTfIsTrue((v) => !v)}
+                                      className={`min-h-[38px] px-2.5 rounded-xl border font-bold whitespace-nowrap ${
+                                        editTfIsTrue
+                                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                          : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      {editTfIsTrue ? tr(lang, 'Prawda', 'True') : tr(lang, 'Fałsz', 'False')}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={editTopic}
+                                    onChange={(e) => setEditTopic(e.target.value)}
+                                    placeholder={tr(lang, 'Podtemat', 'Subtopic')}
+                                    className="w-36 min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-900 dark:text-zinc-100"
+                                  />
+                                  <select
+                                    value={editDifficulty}
+                                    onChange={(e) =>
+                                      setEditDifficulty(e.target.value as CardDifficulty | '')
+                                    }
+                                    className="min-h-[36px] px-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-800 dark:text-zinc-200"
+                                  >
+                                    <option value="">{tr(lang, 'Trudność: auto', 'Difficulty: auto')}</option>
+                                    <option value="easy">{tr(lang, 'Łatwe', 'Easy')}</option>
+                                    <option value="medium">{tr(lang, 'Średnie', 'Medium')}</option>
+                                    <option value="hard">{tr(lang, 'Trudne', 'Hard')}</option>
+                                  </select>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedCardId(null)}
+                                    className="min-h-[36px] px-3 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-zinc-100"
+                                  >
+                                    {tr(lang, 'Anuluj', 'Cancel')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!editFront.trim() || !editBack.trim()}
+                                    onClick={() => handleSaveExpandedCard(selectedDeck.id, card.id)}
+                                    className="min-h-[36px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold"
+                                  >
+                                    {tr(lang, 'Zapisz fiszkę', 'Save Card')}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCard(selectedDeck.id, card.id)}
-                          aria-label={tr(lang, 'Usuń fiszkę', 'Delete card')}
-                          className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-400 hover:text-rose-500 rounded-lg shrink-0"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </>
             )}
           </section>
+          </div>
         </div>
       )}
 
@@ -1268,6 +1987,44 @@ export function StudyFlashcardsTab({
         <section className="max-w-3xl mx-auto bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-5">
           {!quizActive && !quizFinished && (
             <div className="space-y-5">
+              {savedQuizCheckpoint && (
+                <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                      {tr(lang, 'Zapisany quiz w toku', 'Saved quiz in progress')} ·{' '}
+                      <span className="font-semibold">{savedQuizCheckpoint.sourceLabel}</span>
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                      {savedQuizCheckpoint.progressLabel}
+                      {savedQuizCheckpoint.accuracyPct !== undefined
+                        ? ` · ${savedQuizCheckpoint.accuracyPct}%`
+                        : ''}
+                      {` · ${formatCheckpointAge(savedQuizCheckpoint.savedAt, lang)}`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearQuizCheckpoint('classic-quiz');
+                        setSavedQuizCheckpoint(null);
+                      }}
+                      className="px-3 min-h-[38px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+                    >
+                      {tr(lang, 'Od nowa', 'Start Fresh')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResumeClassicQuiz}
+                      className="px-4 min-h-[38px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>{tr(lang, 'Wznów', 'Resume')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50">
                   {tr(lang, 'Offline Tryb Quizu', 'Offline Practice Quiz')}
@@ -1384,12 +2141,15 @@ export function StudyFlashcardsTab({
                 <button
                   type="button"
                   onClick={() => {
+                    setSavedQuizCheckpoint(
+                      loadQuizCheckpoint<ClassicQuizCheckpointPayload>('classic-quiz'),
+                    );
                     setQuizActive(false);
                     setQuizFinished(false);
                   }}
                   className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-zinc-100"
                 >
-                  {tr(lang, 'Przerwij', 'Exit')}
+                  {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
                 </button>
               </div>
 
@@ -1904,11 +2664,16 @@ export function StudyFlashcardsTab({
           isOpen={packCreatorOpen}
           initialTab={packCreatorTab}
           initialDeckId={packCreatorDeckId}
+          initialNoteId={packCreatorNoteId}
+          initialTestId={packCreatorTestId}
+          initialStrictNotes={packCreatorStrictNotes}
+          initialAppendStrategy={packCreatorAppendStrategy}
           subjects={subjects}
           decks={decks}
           tests={tests}
           notes={notes}
           syllabi={syllabi}
+          mistakeLogs={mistakeLogs}
           ownerAiToken={ownerAiToken}
           onSaveDecks={onSaveDecks}
           onSelectDeck={(deckId) => {

@@ -15,38 +15,67 @@ import { tr } from '../utils/i18n';
 import {
   buildClozeQuestion,
   buildTrueFalseQuestion,
+  clearQuizCheckpoint,
+  evaluateSpeedrunTypedAnswer,
+  formatCheckpointAge,
+  loadQuizCheckpoint,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
+  saveQuizCheckpoint,
   shuffleList,
   type ClozeQuestion,
+  type SavedQuizCheckpoint,
   type SpeedrunItem,
   type TrueFalseQuestion,
 } from '../utils/speedrunEngines';
-import { evaluateTypedAnswer } from '../utils/studentOsEngines';
 
 interface ClozeTrueFalseBlitzPanelProps {
   lang: AppLanguage;
+  sourceKey?: string;
   sourceLabel: string;
   items: SpeedrunItem[];
   fallbackPool: SpeedrunItem[];
   mistakeLogs: MistakeLogEntry[];
+  strictTyping?: boolean;
   onSaveMistakeLogs: (logs: MistakeLogEntry[]) => void;
   onOpenPackCreator?: () => void;
+  onStatsChange?: () => void;
 }
 
 type BlitzVariant = 'cloze' | 'tf';
 type ClozeInputMode = 'bank' | 'type';
 
+interface BlitzCheckpointPayload {
+  variant: BlitzVariant;
+  clozeInputMode: ClozeInputMode;
+  clozeList: ClozeQuestion[];
+  tfList: TrueFalseQuestion[];
+  idx: number;
+  score: number;
+  streak: number;
+  bestStreak: number;
+  missedItems: SpeedrunItem[];
+}
+
 export function ClozeTrueFalseBlitzPanel({
   lang,
+  sourceKey = 'default',
   sourceLabel,
   items,
   fallbackPool,
   mistakeLogs,
+  strictTyping = false,
   onSaveMistakeLogs,
   onOpenPackCreator,
+  onStatsChange,
 }: ClozeTrueFalseBlitzPanelProps) {
   const [variant, setVariant] = useState<BlitzVariant>('tf');
   const [clozeInputMode, setClozeInputMode] = useState<ClozeInputMode>('bank');
   const [phase, setPhase] = useState<'setup' | 'playing' | 'summary'>('setup');
+  const [savedCheckpoint, setSavedCheckpoint] =
+    useState<SavedQuizCheckpoint<BlitzCheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<BlitzCheckpointPayload>('blitz'),
+    );
 
   // Active session state
   const [clozeList, setClozeList] = useState<ClozeQuestion[]>([]);
@@ -70,6 +99,8 @@ export function ClozeTrueFalseBlitzPanel({
 
   const startSession = (sourcePool: SpeedrunItem[] = items, mode: BlitzVariant = variant) => {
     if (sourcePool.length === 0) return;
+    clearQuizCheckpoint('blitz');
+    setSavedCheckpoint(null);
     const shuffled = shuffleList(sourcePool).slice(0, 25);
     if (mode === 'cloze') {
       setClozeList(shuffled.map((item) => buildClozeQuestion(item, items, fallbackPool)));
@@ -92,29 +123,100 @@ export function ClozeTrueFalseBlitzPanel({
     setPhase('playing');
   };
 
+  const handleResumeCheckpoint = () => {
+    if (!savedCheckpoint) return;
+    const p = savedCheckpoint.payload;
+    setVariant(p.variant);
+    setClozeInputMode(p.clozeInputMode);
+    setClozeList(p.clozeList);
+    setTfList(p.tfList);
+    setIdx(p.idx);
+    setScore(p.score);
+    setStreak(p.streak);
+    setBestStreak(p.bestStreak);
+    setMissedItems(p.missedItems);
+    setRevealed(false);
+    setWasCorrect(null);
+    setTypedBlank('');
+    setSelectedBankWord(null);
+    setSavedMistakes(false);
+    setPhase('playing');
+  };
+
+  const handleDiscardCheckpoint = () => {
+    clearQuizCheckpoint('blitz');
+    setSavedCheckpoint(null);
+  };
+
+  useEffect(() => {
+    if (phase === 'playing' && totalCount > 0) {
+      const answeredSoFar = idx + (revealed ? 1 : 0);
+      const accuracyPct =
+        answeredSoFar > 0 ? Math.round((score / answeredSoFar) * 100) : undefined;
+      saveQuizCheckpoint<BlitzCheckpointPayload>({
+        mode: 'blitz',
+        sourceKey,
+        sourceLabel,
+        progressLabel: `${variant === 'tf' ? tr(lang, 'P/F', 'T/F') : 'Cloze'} · ${idx + 1}/${totalCount}`,
+        accuracyPct,
+        payload: {
+          variant,
+          clozeInputMode,
+          clozeList,
+          tfList,
+          idx,
+          score,
+          streak,
+          bestStreak,
+          missedItems,
+        },
+      });
+    }
+  }, [
+    phase,
+    totalCount,
+    variant,
+    clozeInputMode,
+    clozeList,
+    tfList,
+    idx,
+    score,
+    streak,
+    bestStreak,
+    missedItems,
+    revealed,
+    sourceKey,
+    sourceLabel,
+    lang,
+  ]);
+
   const advance = useCallback(() => {
     setRevealed(false);
     setWasCorrect(null);
     setTypedBlank('');
     setSelectedBankWord(null);
     if (idx + 1 >= totalCount) {
+      clearQuizCheckpoint('blitz');
+      setSavedCheckpoint(null);
+      recordSpeedrunSessionComplete();
+      onStatsChange?.();
       setPhase('summary');
     } else {
       setIdx((i) => i + 1);
     }
-  }, [idx, totalCount]);
+  }, [idx, totalCount, onStatsChange]);
 
   const recordOutcome = useCallback(
     (item: SpeedrunItem, isRight: boolean) => {
       setRevealed(true);
       setWasCorrect(isRight);
+      const nextStreak = isRight ? streak + 1 : 0;
+      recordSpeedrunAnswer(isRight, nextStreak);
+      onStatsChange?.();
       if (isRight) {
         setScore((s) => s + 1);
-        setStreak((st) => {
-          const next = st + 1;
-          setBestStreak((b) => Math.max(b, next));
-          return next;
-        });
+        setStreak(nextStreak);
+        setBestStreak((b) => Math.max(b, nextStreak));
         window.setTimeout(() => advance(), 480);
       } else {
         setStreak(0);
@@ -123,7 +225,7 @@ export function ClozeTrueFalseBlitzPanel({
         );
       }
     },
-    [advance],
+    [advance, streak, onStatsChange],
   );
 
   const answerTf = useCallback(
@@ -138,14 +240,17 @@ export function ClozeTrueFalseBlitzPanel({
     (word: string) => {
       if (!activeCloze || revealed) return;
       setSelectedBankWord(word);
-      recordOutcome(activeCloze.item, evaluateTypedAnswer(word, activeCloze.answer));
+      recordOutcome(activeCloze.item, evaluateSpeedrunTypedAnswer(word, activeCloze.answer, false));
     },
     [activeCloze, revealed, recordOutcome],
   );
 
   const submitTypedCloze = () => {
     if (!activeCloze || revealed || !typedBlank.trim()) return;
-    recordOutcome(activeCloze.item, evaluateTypedAnswer(typedBlank, activeCloze.answer));
+    recordOutcome(
+      activeCloze.item,
+      evaluateSpeedrunTypedAnswer(typedBlank, activeCloze.answer, strictTyping),
+    );
   };
 
   useEffect(() => {
@@ -211,7 +316,7 @@ export function ClozeTrueFalseBlitzPanel({
     setSavedMistakes(true);
   };
 
-  if (items.length < 2) {
+  if (items.length < 2 && phase === 'setup' && !savedCheckpoint) {
     return (
       <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-6 text-center space-y-3">
         <TextCursorInput className="w-7 h-7 text-slate-400 dark:text-zinc-500 mx-auto" />
@@ -242,6 +347,39 @@ export function ClozeTrueFalseBlitzPanel({
 
     return (
       <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-5">
+        {savedCheckpoint && (
+          <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                {tr(lang, 'Zapisana runda Blitz', 'Saved Blitz session')} ·{' '}
+                <span className="font-semibold">{savedCheckpoint.sourceLabel}</span>
+              </div>
+              <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                {savedCheckpoint.progressLabel}
+                {savedCheckpoint.accuracyPct !== undefined ? ` · ${savedCheckpoint.accuracyPct}%` : ''}
+                {` · ${formatCheckpointAge(savedCheckpoint.savedAt, lang)}`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDiscardCheckpoint}
+                className="px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+              >
+                {tr(lang, 'Od nowa', 'Start Fresh')}
+              </button>
+              <button
+                type="button"
+                onClick={handleResumeCheckpoint}
+                className="px-4 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Wznów', 'Resume')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1">
           <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50">
             {tr(lang, 'Luki (Cloze) i Prawda / Fałsz Blitz', 'Cloze Fill-in & True/False Blitz')}
@@ -430,10 +568,13 @@ export function ClozeTrueFalseBlitzPanel({
           </div>
           <button
             type="button"
-            onClick={() => setPhase('setup')}
+            onClick={() => {
+              setSavedCheckpoint(loadQuizCheckpoint<BlitzCheckpointPayload>('blitz'));
+              setPhase('setup');
+            }}
             className="font-sans font-semibold text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
-            {tr(lang, 'Zakończ', 'Exit')}
+            {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
           </button>
         </div>
         <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
@@ -548,7 +689,7 @@ export function ClozeTrueFalseBlitzPanel({
           {clozeInputMode === 'bank' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {activeCloze.wordBank.map((word, wIdx) => {
-                const isRight = evaluateTypedAnswer(word, activeCloze.answer);
+                const isRight = evaluateSpeedrunTypedAnswer(word, activeCloze.answer, false);
                 const isPicked = selectedBankWord === word;
                 let cls =
                   'bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-800 dark:text-zinc-100 hover:border-blue-500';

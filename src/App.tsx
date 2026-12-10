@@ -126,6 +126,7 @@ import type {
   SharedClassPayload,
   SharedPackPayload,
   SmartRule,
+  SpeedrunLaunchRequest,
   StealthArcadeSettings,
   StudyPlan,
   SubjectKit,
@@ -292,6 +293,12 @@ export default function App() {
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>(savedNav.subView);
   const [studySubTab, setStudySubTab] = useState<StudySubTab>('focus');
   const [focusLaunchContext, setFocusLaunchContext] = useState<FocusLaunchContext | null>(null);
+  const [speedrunLaunchRequest, setSpeedrunLaunchRequest] = useState<SpeedrunLaunchRequest | null>(null);
+  const handleLaunchSpeedrun = useCallback((req: SpeedrunLaunchRequest) => {
+    setSpeedrunLaunchRequest(req);
+    setStudySubTab('flashcards');
+    setActivePage(2);
+  }, []);
   const [sharePackPayload, setSharePackPayload] = useState<SharedPackPayload | null>(null);
   const [incomingSharePack, setIncomingSharePack] = useState<SharedPackPayload | null>(null);
   const [scheduleOpenLessonComposer, setScheduleOpenLessonComposer] = useState(false);
@@ -3952,6 +3959,9 @@ export default function App() {
                 onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
                 onOpenPasteDrop={() => setPasteDropOpen(true)}
                 ownerAiToken={ownerPin.token}
+                speedrunLaunchRequest={speedrunLaunchRequest}
+                onConsumeSpeedrunLaunch={() => setSpeedrunLaunchRequest(null)}
+                onLaunchSpeedrun={handleLaunchSpeedrun}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -4425,6 +4435,7 @@ export default function App() {
         tests={mergedTests}
         onSaveNotes={handleSaveSubjectNotes}
         onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
+        onLaunchSpeedrun={handleLaunchSpeedrun}
         onSharePack={setSharePackPayload}
         onClose={() => setActiveLessonNoteSlot(null)}
       />

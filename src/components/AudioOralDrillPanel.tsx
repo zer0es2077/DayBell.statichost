@@ -13,25 +13,50 @@ import {
 } from 'lucide-react';
 import type { AppLanguage } from '../types';
 import { tr } from '../utils/i18n';
-import { shuffleList, type SpeedrunItem } from '../utils/speedrunEngines';
+import {
+  clearQuizCheckpoint,
+  formatCheckpointAge,
+  loadQuizCheckpoint,
+  recordSpeedrunAnswer,
+  recordSpeedrunSessionComplete,
+  saveQuizCheckpoint,
+  shuffleList,
+  type SavedQuizCheckpoint,
+  type SpeedrunItem,
+} from '../utils/speedrunEngines';
 
 interface AudioOralDrillPanelProps {
   lang: AppLanguage;
+  sourceKey?: string;
   sourceLabel: string;
   items: SpeedrunItem[];
   onMarkItemResult?: (item: SpeedrunItem, mastered: boolean) => void;
   onOpenPackCreator?: () => void;
+  onStatsChange?: () => void;
 }
 
 type OralPhase = 'setup' | 'playing' | 'summary';
 type StepStage = 'speaking-q' | 'thinking' | 'speaking-a' | 'grading';
 
+interface OralCheckpointPayload {
+  queue: SpeedrunItem[];
+  masteredCount: number;
+  repeatCount: number;
+  initialCount: number;
+  pauseSeconds: 3 | 5 | 8;
+  speechRate: 0.85 | 1 | 1.2 | 1.4;
+  voiceLang: 'pl-PL' | 'en-US';
+  autoReveal: boolean;
+}
+
 export function AudioOralDrillPanel({
   lang,
+  sourceKey = 'default',
   sourceLabel,
   items,
   onMarkItemResult,
   onOpenPackCreator,
+  onStatsChange,
 }: AudioOralDrillPanelProps) {
   const ttsSupported =
     typeof window !== 'undefined' &&
@@ -54,6 +79,10 @@ export function AudioOralDrillPanel({
   const [stepStage, setStepStage] = useState<StepStage>('speaking-q');
   const [countdown, setCountdown] = useState<number>(5);
   const [paused, setPaused] = useState(false);
+  const [savedCheckpoint, setSavedCheckpoint] =
+    useState<SavedQuizCheckpoint<OralCheckpointPayload> | null>(() =>
+      loadQuizCheckpoint<OralCheckpointPayload>('oral'),
+    );
 
   const timerRef = useRef<number | null>(null);
   const currentItem = queue[0] ?? null;
@@ -183,6 +212,8 @@ export function AudioOralDrillPanel({
 
   const startDrill = () => {
     if (items.length === 0) return;
+    clearQuizCheckpoint('oral');
+    setSavedCheckpoint(null);
     const shuffled = shuffleList(items);
     setQueue(shuffled);
     setInitialCount(shuffled.length);
@@ -192,17 +223,85 @@ export function AudioOralDrillPanel({
     setPhase('playing');
   };
 
+  const handleResumeOral = () => {
+    if (!savedCheckpoint) return;
+    const p = savedCheckpoint.payload;
+    setPauseSeconds(p.pauseSeconds);
+    setSpeechRate(p.speechRate);
+    setVoiceLang(p.voiceLang);
+    setAutoReveal(p.autoReveal);
+    setQueue(p.queue);
+    setMasteredCount(p.masteredCount);
+    setRepeatCount(p.repeatCount);
+    setInitialCount(p.initialCount);
+    setPaused(false);
+    setPhase('playing');
+  };
+
+  const handleDiscardOral = () => {
+    clearQuizCheckpoint('oral');
+    setSavedCheckpoint(null);
+  };
+
+  useEffect(() => {
+    if (phase === 'playing' && queue.length > 0 && initialCount > 0) {
+      const totalGrades = masteredCount + repeatCount;
+      const accuracyPct =
+        totalGrades > 0 ? Math.round((masteredCount / totalGrades) * 100) : undefined;
+      saveQuizCheckpoint<OralCheckpointPayload>({
+        mode: 'oral',
+        sourceKey,
+        sourceLabel,
+        progressLabel: tr(
+          lang,
+          `Zaliczone ${masteredCount}/${initialCount}`,
+          `Mastered ${masteredCount}/${initialCount}`,
+        ),
+        accuracyPct,
+        payload: {
+          queue,
+          masteredCount,
+          repeatCount,
+          initialCount,
+          pauseSeconds,
+          speechRate,
+          voiceLang,
+          autoReveal,
+        },
+      });
+    }
+  }, [
+    phase,
+    queue,
+    masteredCount,
+    repeatCount,
+    initialCount,
+    pauseSeconds,
+    speechRate,
+    voiceLang,
+    autoReveal,
+    sourceKey,
+    sourceLabel,
+    lang,
+  ]);
+
   const handleGrade = useCallback(
     (knewIt: boolean) => {
       if (!currentItem) return;
       stopSpeechAndTimers();
       onMarkItemResult?.(currentItem, knewIt);
+      recordSpeedrunAnswer(knewIt);
+      onStatsChange?.();
 
       const rest = queue.slice(1);
       if (knewIt) {
         setMasteredCount((c) => c + 1);
         if (rest.length === 0) {
           setQueue([]);
+          clearQuizCheckpoint('oral');
+          setSavedCheckpoint(null);
+          recordSpeedrunSessionComplete();
+          onStatsChange?.();
           setPhase('summary');
         } else {
           setQueue(rest);
@@ -215,7 +314,7 @@ export function AudioOralDrillPanel({
         setQueue(nextQueue);
       }
     },
-    [currentItem, queue, stopSpeechAndTimers, onMarkItemResult],
+    [currentItem, queue, stopSpeechAndTimers, onMarkItemResult, onStatsChange],
   );
 
   const handleTogglePause = useCallback(() => {
@@ -282,6 +381,38 @@ export function AudioOralDrillPanel({
   if (phase === 'setup') {
     return (
       <section className="max-w-2xl mx-auto bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-5">
+        {savedCheckpoint && (
+          <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="text-xs font-bold text-blue-800 dark:text-blue-200">
+                {tr(lang, 'Zapisany trening ustny', 'Saved oral drill')} ·{' '}
+                <span className="font-semibold">{savedCheckpoint.sourceLabel}</span>
+              </div>
+              <div className="text-xs text-slate-600 dark:text-zinc-300 font-mono tabular-nums">
+                {savedCheckpoint.progressLabel}
+                {savedCheckpoint.accuracyPct !== undefined ? ` · ${savedCheckpoint.accuracyPct}%` : ''}
+                {` · ${formatCheckpointAge(savedCheckpoint.savedAt, lang)}`}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleDiscardOral}
+                className="px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-600 dark:text-zinc-300"
+              >
+                {tr(lang, 'Od nowa', 'Start Fresh')}
+              </button>
+              <button
+                type="button"
+                onClick={handleResumeOral}
+                className="px-4 min-h-[40px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{tr(lang, 'Wznów', 'Resume')}</span>
+              </button>
+            </div>
+          </div>
+        )}
         <div className="space-y-1">
           <h2 className="text-base font-bold text-slate-900 dark:text-zinc-50 flex items-center gap-2">
             <Headphones className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -507,11 +638,12 @@ export function AudioOralDrillPanel({
             type="button"
             onClick={() => {
               stopSpeechAndTimers();
+              setSavedCheckpoint(loadQuizCheckpoint<OralCheckpointPayload>('oral'));
               setPhase('setup');
             }}
             className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-zinc-800 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
           >
-            {tr(lang, 'Zakończ', 'Exit')}
+            {tr(lang, 'Zapisz i wyjdź', 'Save & Exit')}
           </button>
         </div>
       </div>

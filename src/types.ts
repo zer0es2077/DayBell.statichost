@@ -890,6 +890,15 @@ export interface ScheduledRevisionBlock {
   focusLabel: string;
 }
 
+export interface SpeedrunLaunchRequest {
+  noteId?: string;
+  testId?: string;
+  deckId?: string;
+  tab?: 'self-ai' | 'gemini' | 'bulk';
+  strictNotes?: boolean;
+  appendStrategy?: 'add-new' | 'enrich-existing';
+}
+
 
 
 

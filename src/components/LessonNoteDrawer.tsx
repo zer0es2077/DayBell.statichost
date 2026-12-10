@@ -7,6 +7,7 @@ import {
   Layers,
   PenLine,
   QrCode,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -16,6 +17,7 @@ import type {
   LessonSlot,
   SchoolTest,
   SharedPackPayload,
+  SpeedrunLaunchRequest,
   SubjectNote,
 } from '../types';
 import { tr } from '../utils/i18n';
@@ -31,6 +33,7 @@ interface LessonNoteDrawerProps {
   tests: SchoolTest[];
   onSaveNotes: (notes: SubjectNote[]) => void;
   onCreateFlashcardsFromNote?: (subject: string, title: string, pairs: Array<{ front: string; back: string }>, linkedTestId?: string) => void;
+  onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
   onSharePack: (payload: SharedPackPayload) => void;
   onClose: () => void;
 }
@@ -130,6 +133,7 @@ export function LessonNoteDrawer({
   tests,
   onSaveNotes,
   onCreateFlashcardsFromNote,
+  onLaunchSpeedrun,
   onSharePack,
   onClose,
 }: LessonNoteDrawerProps) {
@@ -236,6 +240,7 @@ export function LessonNoteDrawer({
     setSavedLabel(
       `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`,
     );
+    return record.id;
   };
 
   const appendSnippet = (snippet: string) => {
@@ -296,6 +301,18 @@ export function LessonNoteDrawer({
       linkedTestId || undefined,
     );
     setCardsCreatedCount(extractedPairs.length);
+  };
+
+  const handleLaunchSpeedrunFromNote = () => {
+    if (!onLaunchSpeedrun) return;
+    const savedId = persistCurrentNote();
+    onLaunchSpeedrun({
+      noteId: savedId,
+      testId: linkedTestId || undefined,
+      strictNotes: true,
+      tab: 'self-ai',
+    });
+    onClose();
   };
 
   return (
@@ -551,6 +568,18 @@ export function LessonNoteDrawer({
                       `Zrób fiszki (${extractedPairs.length})`,
                       `Make Cards (${extractedPairs.length})`,
                     )}
+              </button>
+            )}
+
+            {onLaunchSpeedrun && (
+              <button
+                type="button"
+                disabled={!content.trim()}
+                onClick={handleLaunchSpeedrunFromNote}
+                className="min-h-[40px] px-3 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/35 hover:border-blue-500 disabled:opacity-40 text-xs font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {tr(lang, 'Speedrun AI', 'Speedrun AI')}
               </button>
             )}
 
