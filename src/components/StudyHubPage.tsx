@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import {
   Award,
-  BookMarked,
   BookOpen,
   ClipboardPaste,
   Flame,
@@ -28,7 +27,6 @@ import type {
   OralTrackerRecord,
   PersonalTimeBlock,
   PolishVoivodeship,
-  ScheduleExemption,
   SchoolTest,
   SharedPackPayload,
   SpeedrunLaunchRequest,
@@ -37,7 +35,6 @@ import type {
 } from '../types';
 import type { LiveClassTimerState } from '../utils/classTimerEngine';
 import { tr } from '../utils/i18n';
-import { StudyBooksTab } from './StudyBooksTab';
 import { StudyFlashcardsTab } from './StudyFlashcardsTab';
 import { StudyFocusTab } from './StudyFocusTab';
 import { StudyGradesTab } from './StudyGradesTab';
@@ -49,7 +46,6 @@ export type StudySubTab =
   | 'focus'
   | 'flashcards'
   | 'notebooks'
-  | 'books'
   | 'matura'
   | 'grades'
   | 'radar';
@@ -61,7 +57,6 @@ interface StudyHubPageProps {
   activeSubTab: StudySubTab;
   onChangeSubTab: (tab: StudySubTab) => void;
   timetable: LessonSlot[];
-  exemptions?: ScheduleExemption[];
   tests: SchoolTest[];
   homework: HomeworkItem[];
   oneOffTasks: OneOffTask[];
@@ -124,7 +119,6 @@ interface StudyHubPageProps {
   liveClassTimer?: LiveClassTimerState;
   onStartManualClassTimer?: (minutes: number, label?: string) => void;
   onShowClassTimerOverlay?: () => void;
-  booksInitialSubject?: string | null;
 }
 
 export function StudyHubPage({
@@ -134,7 +128,6 @@ export function StudyHubPage({
   activeSubTab,
   onChangeSubTab,
   timetable,
-  exemptions = [],
   tests,
   homework,
   oneOffTasks,
@@ -189,7 +182,6 @@ export function StudyHubPage({
   liveClassTimer,
   onStartManualClassTimer,
   onShowClassTimerOverlay,
-  booksInitialSubject = null,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -203,7 +195,6 @@ export function StudyHubPage({
     { id: 'focus', label: tr(lang, 'Skupienie', 'Focus'), icon: Timer },
     { id: 'flashcards', label: tr(lang, 'Fiszki i Quiz', 'Cards & Quiz'), icon: Layers },
     { id: 'notebooks', label: tr(lang, 'Notatnik i Wzory', 'Notes & Formulas'), icon: BookOpen },
-    { id: 'books', label: tr(lang, 'Podręczniki', 'Books & Scans'), icon: BookMarked },
     { id: 'matura', label: tr(lang, 'Matura / E8', 'Matura / E8'), icon: Award },
     { id: 'grades', label: tr(lang, 'Oceny i 50%', 'Grades & 50%'), icon: GraduationCap },
     { id: 'radar', label: tr(lang, 'Radar i Nawyki', 'Radar & Habits'), icon: Flame },
@@ -324,20 +315,6 @@ export function StudyHubPage({
           onShowClassTimerOverlay={onShowClassTimerOverlay}
           onSharePack={onSharePack}
           onCreateFlashcardsFromNote={onCreateFlashcardsFromNote}
-        />
-      )}
-
-      {activeSubTab === 'books' && (
-        <StudyBooksTab
-          lang={lang}
-          todayYmd={todayYmd}
-          subjects={uniqueSubjects}
-          timetable={timetable}
-          exemptions={exemptions}
-          notes={subjectNotes}
-          liveClassTimer={liveClassTimer}
-          initialSubjectFilter={booksInitialSubject}
-          onSaveNotes={onSaveSubjectNotes}
         />
       )}
 

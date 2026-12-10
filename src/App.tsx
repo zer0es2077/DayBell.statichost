@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } fr
 import {
   Backpack,
   Bell,
+  BookMarked,
   BookOpenCheck,
   CalendarCheck2,
   CalendarDays,
@@ -35,6 +36,7 @@ import { QuickCaptureBar } from './components/QuickCaptureBar';
 import { SettingsPage } from './components/SettingsPage';
 import { SharePackModal } from './components/SharePackModal';
 import { StealthArcadeOverlay } from './components/StealthArcadeOverlay';
+import { StudyBooksTab } from './components/StudyBooksTab';
 import { StudyHubPage, type StudySubTab } from './components/StudyHubPage';
 import { StudyNotesDecoyOverlay } from './components/StudyNotesDecoyOverlay';
 import { GoogleGIcon, type GoogleAccountSummary } from './components/GoogleDriveSyncPanel';
@@ -171,7 +173,7 @@ import {
 } from './utils/smartEngine';
 import { decodeSharedPackFromHash } from './utils/studyEngines';
 
-type PageIndex = 0 | 1 | 2 | 3 | 4;
+type PageIndex = 0 | 1 | 2 | 3 | 4 | 5;
 
 const DEFAULT_SETTINGS: UserSettings = {
   language: 'pl',
@@ -250,12 +252,12 @@ export default function App() {
     } | null>('daybell_nav_state_v1', null);
     const today = getTodayYmd();
 
-    // Respect PWA Home Screen shortcut query (?page=0..4) if launched from a shortcut
+    // Respect PWA Home Screen shortcut query (?page=0..5) if launched from a shortcut
     let shortcutPage: PageIndex | null = null;
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const rawPage = params.get('page');
-      if (rawPage !== null && /^[0-4]$/.test(rawPage)) {
+      if (rawPage !== null && /^[0-5]$/.test(rawPage)) {
         shortcutPage = Number(rawPage) as PageIndex;
       }
       if (params.has('page') || params.has('_r')) {
@@ -275,7 +277,8 @@ export default function App() {
               raw.activePage === 1 ||
               raw.activePage === 2 ||
               raw.activePage === 3 ||
-              raw.activePage === 4)
+              raw.activePage === 4 ||
+              raw.activePage === 5)
           ? raw.activePage
           : 0;
     const restoredFeedDate =
@@ -309,8 +312,7 @@ export default function App() {
   }, []);
   const handleOpenBooksForSubject = useCallback((subject?: string) => {
     setBooksInitialSubject(subject || null);
-    setStudySubTab('books');
-    setActivePage(2);
+    setActivePage(4);
   }, []);
   const [sharePackPayload, setSharePackPayload] = useState<SharedPackPayload | null>(null);
   const [incomingSharePack, setIncomingSharePack] = useState<SharedPackPayload | null>(null);
@@ -726,13 +728,13 @@ export default function App() {
   }, []);
 
   const openSyncPanel = useCallback(() => {
-    setActivePage(4);
+    setActivePage(5);
   }, []);
 
   const openLibrusAutoSyncSettings = useCallback(() => {
     setSettingsOpenLibrusSync(true);
     setSettingsNavSeq((n) => n + 1);
-    setActivePage(4);
+    setActivePage(5);
   }, []);
 
   const openLessonComposerInSchedule = useCallback(() => {
@@ -3743,8 +3745,16 @@ export default function App() {
     { index: 1, label: tr(lang, 'Plan', 'Schedule'), icon: CalendarDays },
     { index: 2, label: tr(lang, 'Nauka', 'Study'), icon: BookOpenCheck },
     { index: 3, label: tr(lang, 'Plecak', 'Bag'), icon: Backpack },
-    { index: 4, label: tr(lang, 'Ustawienia', 'Settings'), icon: Settings },
+    { index: 4, label: tr(lang, 'Książki', 'Books'), icon: BookMarked },
   ];
+
+  const uniqueBookSubjects = useMemo(() => {
+    const set = new Set<string>();
+    (workspace?.timetable ?? []).forEach((l) => (l.subject || '').trim() && set.add((l.subject || '').trim()));
+    mergedTests.forEach((t) => (t.subject || '').trim() && set.add((t.subject || '').trim()));
+    (workspace?.homework ?? []).forEach((h) => (h.subject || '').trim() && set.add((h.subject || '').trim()));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
+  }, [workspace?.timetable, mergedTests, workspace?.homework]);
 
   const handleToggleTheme = () => {
     handleUpdateSettings({ theme: theme === 'dark' ? 'light' : 'dark' });
@@ -3836,6 +3846,21 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setActivePage(5)}
+            aria-label={tr(lang, 'Ustawienia', 'Settings')}
+            aria-pressed={activePage === 5}
+            title={tr(lang, 'Ustawienia', 'Settings')}
+            className={`h-10 w-10 inline-flex items-center justify-center rounded-xl transition-colors ${
+              activePage === 5
+                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-900'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setQuickActionSheetOpen(true)}
             className="inline-flex items-center gap-1.5 h-10 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl transition-colors whitespace-nowrap shrink-0"
           >
@@ -3855,7 +3880,7 @@ export default function App() {
           DayBell
         </button>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <PWAInstallButton lang={lang} variant="compact" />
           <button
             type="button"
@@ -3874,7 +3899,7 @@ export default function App() {
             type="button"
             onClick={() => setMessagesSheetOpen(true)}
             aria-label={tr(lang, 'Otwórz wiadomości i ogłoszenia', 'Open messages and notices')}
-            className="h-11 min-w-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+            className="h-11 min-w-[44px] px-2 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             <Mail className="h-4 w-4" />
             {unreadMessagesCount > 0 && (
@@ -3888,7 +3913,7 @@ export default function App() {
             type="button"
             onClick={() => setAlertsOpen(true)}
             aria-label={tr(lang, 'Otwórz centrum alertów', 'Open alert center')}
-            className="h-11 min-w-[44px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+            className="h-11 min-w-[44px] px-2 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             <Bell className="h-4 w-4" />
             {unreadAlertsCount > 0 && (
@@ -3896,6 +3921,20 @@ export default function App() {
                 {unreadAlertsCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage(5)}
+            aria-label={tr(lang, 'Ustawienia', 'Settings')}
+            aria-pressed={activePage === 5}
+            className={`h-11 w-11 inline-flex items-center justify-center rounded-xl transition-colors ${
+              activePage === 5
+                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </header>
@@ -4057,7 +4096,6 @@ export default function App() {
                 activeSubTab={studySubTab}
                 onChangeSubTab={setStudySubTab}
                 timetable={workspace?.timetable ?? []}
-                exemptions={workspace?.exemptions ?? []}
                 tests={mergedTests}
                 homework={workspace?.homework ?? []}
                 oneOffTasks={workspace?.oneOffTasks ?? []}
@@ -4111,7 +4149,6 @@ export default function App() {
                 liveClassTimer={liveClassTimer}
                 onStartManualClassTimer={handleStartManualClassTimer}
                 onShowClassTimerOverlay={handleShowClassTimerOverlay}
-                booksInitialSubject={booksInitialSubject}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -4141,6 +4178,24 @@ export default function App() {
           )}
 
           {activePage === 4 && (
+            <div className="h-full w-full overflow-y-auto overscroll-contain">
+              <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-28 sm:pb-12">
+                <StudyBooksTab
+                  lang={lang}
+                  todayYmd={todayYmd}
+                  subjects={uniqueBookSubjects}
+                  timetable={workspace?.timetable ?? []}
+                  exemptions={workspace?.exemptions ?? []}
+                  notes={workspace?.subjectNotes ?? []}
+                  liveClassTimer={liveClassTimer}
+                  initialSubjectFilter={booksInitialSubject}
+                  onSaveNotes={handleSaveSubjectNotes}
+                />
+              </div>
+            </div>
+          )}
+
+          {activePage === 5 && (
             <SettingsPage
               key={settingsNavSeq}
               settings={settings}
