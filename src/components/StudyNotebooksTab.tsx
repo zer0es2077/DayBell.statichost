@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   ClipboardCopy,
+  Clock,
   FileText,
   Layers,
   Pin,
@@ -27,6 +28,10 @@ import type {
   SubjectNote,
   SyllabusConfidence,
 } from '../types';
+import {
+  formatClassTimerClock,
+  type LiveClassTimerState,
+} from '../utils/classTimerEngine';
 import { BUILTIN_CKE_FORMULAS } from '../data/polishStudyPresets';
 import { tr } from '../utils/i18n';
 import { extractFlashcardsFromNoteContent } from '../utils/oralRadarEngine';
@@ -50,6 +55,9 @@ interface StudyNotebooksTabProps {
   onSaveBookmarkedFormulas: (ids: string[]) => void;
   onLaunchFocus: (ctx: FocusLaunchContext) => void;
   onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
+  liveClassTimer?: LiveClassTimerState;
+  onStartManualClassTimer?: (minutes: number, label?: string) => void;
+  onShowClassTimerOverlay?: () => void;
   onSharePack: (payload: SharedPackPayload) => void;
   onCreateFlashcardsFromNote?: (
     subject: string,
@@ -163,6 +171,9 @@ export function StudyNotebooksTab({
   onSaveBookmarkedFormulas,
   onLaunchFocus,
   onLaunchSpeedrun,
+  liveClassTimer,
+  onStartManualClassTimer,
+  onShowClassTimerOverlay,
   onSharePack,
   onCreateFlashcardsFromNote,
 }: StudyNotebooksTabProps) {
@@ -1014,7 +1025,7 @@ export function StudyNotebooksTab({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
                       <span>
                         {tr(
                           lang,
@@ -1022,19 +1033,47 @@ export function StudyNotebooksTab({
                           'Syntax: # Heading · - bullet · - [ ] checklist · > formula/quote',
                         )}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onLaunchFocus({
-                            label: `${activeNote.subject}: ${activeNote.title}`,
-                            subject: activeNote.subject,
-                          })
-                        }
-                        className="text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>{tr(lang, 'Ucz się w Focus', 'Study in Focus')}</span>
-                      </button>
+                      <div className="flex items-center gap-3">
+                        {liveClassTimer && liveClassTimer.mode !== 'idle' ? (
+                          <button
+                            type="button"
+                            onClick={() => onShowClassTimerOverlay?.()}
+                            className="text-sky-600 dark:text-sky-400 font-mono tabular-nums font-semibold hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Clock className="w-3 h-3" />
+                            <span>
+                              {tr(lang, 'Timer', 'Timer')}{' '}
+                              {formatClassTimerClock(liveClassTimer.remainingSeconds)}
+                            </span>
+                          </button>
+                        ) : (
+                          onStartManualClassTimer && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onStartManualClassTimer(45, activeNote.subject)
+                              }
+                              className="text-sky-600 dark:text-sky-400 font-semibold hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Clock className="w-3 h-3" />
+                              <span>{tr(lang, 'Timer lekcji 45m', '45m Class Timer')}</span>
+                            </button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onLaunchFocus({
+                              label: `${activeNote.subject}: ${activeNote.title}`,
+                              subject: activeNote.subject,
+                            })
+                          }
+                          className="text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>{tr(lang, 'Ucz się w Focus', 'Study in Focus')}</span>
+                        </button>
+                      </div>
                     </div>
                     <textarea
                       rows={12}

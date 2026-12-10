@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   CheckSquare,
+  Clock,
   Eye,
   Layers,
   PenLine,
@@ -20,6 +21,11 @@ import type {
   SpeedrunLaunchRequest,
   SubjectNote,
 } from '../types';
+import {
+  formatClassTimerClock,
+  formatNowHhmm,
+  type LiveClassTimerState,
+} from '../utils/classTimerEngine';
 import { tr } from '../utils/i18n';
 import { extractFlashcardsFromNoteContent } from '../utils/oralRadarEngine';
 import { formatShortDate } from '../utils/packingEngine';
@@ -31,6 +37,9 @@ interface LessonNoteDrawerProps {
   todayYmd: string;
   notes: SubjectNote[];
   tests: SchoolTest[];
+  liveClassTimer?: LiveClassTimerState;
+  onStartManualClassTimer?: (minutes: number, label?: string) => void;
+  onStopManualClassTimer?: () => void;
   onSaveNotes: (notes: SubjectNote[]) => void;
   onCreateFlashcardsFromNote?: (subject: string, title: string, pairs: Array<{ front: string; back: string }>, linkedTestId?: string) => void;
   onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
@@ -131,6 +140,9 @@ export function LessonNoteDrawer({
   todayYmd,
   notes,
   tests,
+  liveClassTimer,
+  onStartManualClassTimer,
+  onStopManualClassTimer,
   onSaveNotes,
   onCreateFlashcardsFromNote,
   onLaunchSpeedrun,
@@ -380,6 +392,112 @@ export function LessonNoteDrawer({
           </button>
         </div>
 
+        {/* Live In-Class Timer Strip (always visible while taking notes during class) */}
+        {liveClassTimer && liveClassTimer.mode !== 'idle' && (
+          <div className="relative px-5 py-2.5 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <Clock
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  liveClassTimer.mode === 'break'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : liveClassTimer.urgency === 'final'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : liveClassTimer.urgency === 'soon'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-sky-600 dark:text-sky-400'
+                }`}
+              />
+              <span className="font-semibold text-slate-800 dark:text-zinc-100 truncate">
+                {liveClassTimer.mode === 'break'
+                  ? `${tr(lang, 'Przerwa przed', 'Break before')}: ${liveClassTimer.title}`
+                  : liveClassTimer.title}
+              </span>
+              {liveClassTimer.timeRange && (
+                <>
+                  <span aria-hidden="true" className="text-slate-400 dark:text-zinc-600">
+                    ·
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                    {liveClassTimer.timeRange}
+                  </span>
+                </>
+              )}
+              {liveClassTimer.mode !== 'break' && liveClassTimer.urgency === 'soon' && (
+                <>
+                  <span aria-hidden="true" className="text-slate-400 dark:text-zinc-600">
+                    ·
+                  </span>
+                  <span className="font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                    {tr(lang, 'Koniec wkrótce', 'Ending soon')}
+                  </span>
+                </>
+              )}
+              {liveClassTimer.mode !== 'break' && liveClassTimer.urgency === 'final' && (
+                <>
+                  <span aria-hidden="true" className="text-slate-400 dark:text-zinc-600">
+                    ·
+                  </span>
+                  <span className="font-medium text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                    {tr(lang, 'Ostatnia minuta', 'Final minute')}
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
+              <span
+                className={`font-mono tabular-nums text-sm font-bold ${
+                  liveClassTimer.mode === 'break'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : liveClassTimer.urgency === 'final'
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : liveClassTimer.urgency === 'soon'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-slate-900 dark:text-zinc-50'
+                }`}
+              >
+                {formatClassTimerClock(liveClassTimer.remainingSeconds)}
+              </span>
+
+              <button
+                type="button"
+                onClick={() => appendSnippet(`[${formatNowHhmm(new Date())}] `)}
+                title={tr(lang, 'Wstaw aktualną godzinę do notatki', 'Insert current timestamp into note')}
+                className="min-h-[30px] px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-[11px] font-mono tabular-nums font-medium text-slate-600 dark:text-zinc-300 whitespace-nowrap"
+              >
+                + {formatNowHhmm(new Date())}
+              </button>
+
+              {liveClassTimer.mode === 'manual' && onStopManualClassTimer && (
+                <button
+                  type="button"
+                  onClick={onStopManualClassTimer}
+                  aria-label={tr(lang, 'Zatrzymaj timer', 'Stop timer')}
+                  className="min-h-[30px] px-2 rounded-md border border-rose-200 dark:border-rose-900/60 text-[11px] font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Square className="w-2.5 h-2.5" />
+                  <span>{tr(lang, 'Stop', 'Stop')}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-slate-200/70 dark:bg-zinc-800">
+              <div
+                className={`h-full transition-[width] duration-700 ${
+                  liveClassTimer.mode === 'break'
+                    ? 'bg-emerald-600 dark:bg-emerald-500'
+                    : liveClassTimer.urgency === 'final'
+                      ? 'bg-rose-600 dark:bg-rose-500'
+                      : liveClassTimer.urgency === 'soon'
+                        ? 'bg-amber-500 dark:bg-amber-400'
+                        : 'bg-sky-600 dark:bg-sky-500'
+                }`}
+                style={{ width: `${liveClassTimer.progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {/* Quick template bar + Edit/Preview toggle */}
@@ -441,6 +559,16 @@ export function LessonNoteDrawer({
               >
                 + {tr(lang, 'Checklista', 'Checklist')}
               </button>
+              {onStartManualClassTimer && (!liveClassTimer || liveClassTimer.mode === 'idle') && (
+                <button
+                  type="button"
+                  onClick={() => onStartManualClassTimer(45, lesson.subject)}
+                  className="min-h-[34px] px-2.5 rounded-lg border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/35 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:border-sky-500 inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{tr(lang, 'Timer 45 min', '45m Timer')}</span>
+                </button>
+              )}
             </div>
 
             <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5">

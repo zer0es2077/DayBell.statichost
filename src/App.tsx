@@ -18,6 +18,7 @@ import { AiCatchUpModal } from './components/AiCatchUpModal';
 import { AlertCenterDrawer } from './components/AlertCenterDrawer';
 import { BagPage } from './components/BagPage';
 import { CalendarPage, type ScheduleSubView } from './components/CalendarPage';
+import { ClassTimerOverlay } from './components/ClassTimerOverlay';
 import { ExamNotesModal } from './components/ExamNotesModal';
 import type { OwnerPinState } from './components/HomeImportPage';
 import { ImportModal } from './components/ImportModal';
@@ -134,6 +135,12 @@ import type {
   UserSettings,
   WeeklyReviewEntry,
 } from './types';
+import {
+  computeLiveClassTimer,
+  loadClassTimerPrefs,
+  saveClassTimerPrefs,
+  type ClassTimerOverlayPrefs,
+} from './utils/classTimerEngine';
 import { tr } from './utils/i18n';
 import {
   formatSyncDiffSummary,
@@ -292,11 +299,17 @@ export default function App() {
   const [feedDate, setFeedDate] = useState<string>(savedNav.restoredFeedDate);
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>(savedNav.subView);
   const [studySubTab, setStudySubTab] = useState<StudySubTab>('focus');
+  const [booksInitialSubject, setBooksInitialSubject] = useState<string | null>(null);
   const [focusLaunchContext, setFocusLaunchContext] = useState<FocusLaunchContext | null>(null);
   const [speedrunLaunchRequest, setSpeedrunLaunchRequest] = useState<SpeedrunLaunchRequest | null>(null);
   const handleLaunchSpeedrun = useCallback((req: SpeedrunLaunchRequest) => {
     setSpeedrunLaunchRequest(req);
     setStudySubTab('flashcards');
+    setActivePage(2);
+  }, []);
+  const handleOpenBooksForSubject = useCallback((subject?: string) => {
+    setBooksInitialSubject(subject || null);
+    setStudySubTab('books');
     setActivePage(2);
   }, []);
   const [sharePackPayload, setSharePackPayload] = useState<SharedPackPayload | null>(null);
@@ -309,6 +322,10 @@ export default function App() {
   const [studyDecoyOpen, setStudyDecoyOpen] = useState(false);
   const [activeLessonNoteSlot, setActiveLessonNoteSlot] = useState<LessonSlot | null>(null);
   const [pasteDropOpen, setPasteDropOpen] = useState(false);
+  const [classTimerPrefs, setClassTimerPrefs] = useState<ClassTimerOverlayPrefs>(() =>
+    loadClassTimerPrefs(),
+  );
+  const [classClockNow, setClassClockNow] = useState<Date>(() => new Date());
   const logoTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
 
   // Persist current tab, selected date, and schedule subview so reopening returns to the exact spot
@@ -465,6 +482,134 @@ export default function App() {
       homework: reconciled.homework,
     };
   });
+
+  const liveClassTimer = useMemo(
+    () =>
+      computeLiveClassTimer({
+        now: classClockNow,
+        todayYmd,
+        timetable: workspace?.timetable ?? [],
+        exemptions: workspace?.exemptions ?? [],
+        manualTimer: classTimerPrefs.manualTimer,
+      }),
+    [
+      classClockNow,
+      todayYmd,
+      workspace?.timetable,
+      workspace?.exemptions,
+      classTimerPrefs.manualTimer,
+    ],
+  );
+
+  // Tick every 1s during active class / break / manual timer, otherwise low-power check
+  useEffect(() => {
+    const intervalMs =
+      liveClassTimer.mode !== 'idle'
+        ? 1000
+        : liveClassTimer.hasScheduledLessonsToday
+          ? 15000
+          : 60000;
+    const tick = () => setClassClockNow(new Date());
+    const id = window.setInterval(tick, intervalMs);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [liveClassTimer.mode, liveClassTimer.hasScheduledLessonsToday]);
+
+  // Clear expired manual timer cleanly
+  useEffect(() => {
+    if (
+      classTimerPrefs.manualTimer &&
+      classTimerPrefs.manualTimer.endsAtMs <= classClockNow.getTime()
+    ) {
+      setClassTimerPrefs((prev) => {
+        const next = { ...prev, manualTimer: null };
+        saveClassTimerPrefs(next);
+        return next;
+      });
+    }
+  }, [classTimerPrefs.manualTimer, classClockNow]);
+
+  const handleUpdateClassTimerPrefs = useCallback(
+    (patch: Partial<ClassTimerOverlayPrefs>) => {
+      setClassTimerPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        saveClassTimerPrefs(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleStartManualClassTimer = useCallback(
+    (minutes: number, label?: string) => {
+      const safeMin = Math.max(1, Math.min(180, Math.round(minutes)));
+      const nowMs = Date.now();
+      const durationSec = safeMin * 60;
+      setClassClockNow(new Date(nowMs));
+      setClassTimerPrefs((prev) => {
+        const next: ClassTimerOverlayPrefs = {
+          ...prev,
+          collapsed: false,
+          dismissedSlotKey: null,
+          manualTimer: {
+            label: (label || '').trim() || tr(lang, 'Lekcja', 'Class'),
+            durationSec,
+            startedAtMs: nowMs,
+            endsAtMs: nowMs + durationSec * 1000,
+          },
+        };
+        saveClassTimerPrefs(next);
+        return next;
+      });
+    },
+    [lang],
+  );
+
+  const handleExtendManualClassTimer = useCallback((extraMinutes: number) => {
+    const extraSec = Math.max(1, Math.round(extraMinutes)) * 60;
+    setClassTimerPrefs((prev) => {
+      if (!prev.manualTimer) return prev;
+      const next: ClassTimerOverlayPrefs = {
+        ...prev,
+        manualTimer: {
+          ...prev.manualTimer,
+          durationSec: prev.manualTimer.durationSec + extraSec,
+          endsAtMs: prev.manualTimer.endsAtMs + extraSec * 1000,
+        },
+      };
+      saveClassTimerPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleStopManualClassTimer = useCallback(() => {
+    setClassTimerPrefs((prev) => {
+      const next: ClassTimerOverlayPrefs = {
+        ...prev,
+        manualTimer: null,
+      };
+      saveClassTimerPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleShowClassTimerOverlay = useCallback(() => {
+    setClassTimerPrefs((prev) => {
+      const next: ClassTimerOverlayPrefs = {
+        ...prev,
+        collapsed: false,
+        dismissedSlotKey: null,
+      };
+      saveClassTimerPrefs(next);
+      return next;
+    });
+  }, []);
 
   const [digest, setDigest] = useState<DigestAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -3912,6 +4057,7 @@ export default function App() {
                 activeSubTab={studySubTab}
                 onChangeSubTab={setStudySubTab}
                 timetable={workspace?.timetable ?? []}
+                exemptions={workspace?.exemptions ?? []}
                 tests={mergedTests}
                 homework={workspace?.homework ?? []}
                 oneOffTasks={workspace?.oneOffTasks ?? []}
@@ -3962,6 +4108,10 @@ export default function App() {
                 speedrunLaunchRequest={speedrunLaunchRequest}
                 onConsumeSpeedrunLaunch={() => setSpeedrunLaunchRequest(null)}
                 onLaunchSpeedrun={handleLaunchSpeedrun}
+                liveClassTimer={liveClassTimer}
+                onStartManualClassTimer={handleStartManualClassTimer}
+                onShowClassTimerOverlay={handleShowClassTimerOverlay}
+                booksInitialSubject={booksInitialSubject}
                 onOpenDayInToday={(date) => {
                   setFeedDate(date);
                   setActivePage(0);
@@ -4426,6 +4576,19 @@ export default function App() {
         onImportPack={handleImportSharedPack}
       />
 
+      {/* Floating In-Class Timer Overlay (visible across tabs while in class or manual timer) */}
+      <ClassTimerOverlay
+        lang={lang}
+        timer={liveClassTimer}
+        prefs={classTimerPrefs}
+        hidden={Boolean(activeLessonNoteSlot) || arcadeOpen || studyDecoyOpen}
+        onUpdatePrefs={handleUpdateClassTimerPrefs}
+        onOpenLessonNote={(lesson) => setActiveLessonNoteSlot(lesson)}
+        onOpenBooks={handleOpenBooksForSubject}
+        onExtendManualTimer={handleExtendManualClassTimer}
+        onStopManualTimer={handleStopManualClassTimer}
+      />
+
       {/* Quick In-Class Lesson Note Drawer */}
       <LessonNoteDrawer
         lang={lang}
@@ -4433,6 +4596,9 @@ export default function App() {
         todayYmd={todayYmd}
         notes={workspace?.subjectNotes ?? []}
         tests={mergedTests}
+        liveClassTimer={liveClassTimer}
+        onStartManualClassTimer={handleStartManualClassTimer}
+        onStopManualClassTimer={handleStopManualClassTimer}
         onSaveNotes={handleSaveSubjectNotes}
         onCreateFlashcardsFromNote={handleCreateFlashcardsFromNote}
         onLaunchSpeedrun={handleLaunchSpeedrun}

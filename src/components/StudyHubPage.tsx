@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   Award,
+  BookMarked,
   BookOpen,
   ClipboardPaste,
   Flame,
@@ -27,13 +28,16 @@ import type {
   OralTrackerRecord,
   PersonalTimeBlock,
   PolishVoivodeship,
+  ScheduleExemption,
   SchoolTest,
   SharedPackPayload,
   SpeedrunLaunchRequest,
   SubjectNote,
   WeeklyReviewEntry,
 } from '../types';
+import type { LiveClassTimerState } from '../utils/classTimerEngine';
 import { tr } from '../utils/i18n';
+import { StudyBooksTab } from './StudyBooksTab';
 import { StudyFlashcardsTab } from './StudyFlashcardsTab';
 import { StudyFocusTab } from './StudyFocusTab';
 import { StudyGradesTab } from './StudyGradesTab';
@@ -45,6 +49,7 @@ export type StudySubTab =
   | 'focus'
   | 'flashcards'
   | 'notebooks'
+  | 'books'
   | 'matura'
   | 'grades'
   | 'radar';
@@ -56,6 +61,7 @@ interface StudyHubPageProps {
   activeSubTab: StudySubTab;
   onChangeSubTab: (tab: StudySubTab) => void;
   timetable: LessonSlot[];
+  exemptions?: ScheduleExemption[];
   tests: SchoolTest[];
   homework: HomeworkItem[];
   oneOffTasks: OneOffTask[];
@@ -115,6 +121,10 @@ interface StudyHubPageProps {
   speedrunLaunchRequest?: SpeedrunLaunchRequest | null;
   onConsumeSpeedrunLaunch?: () => void;
   onLaunchSpeedrun?: (req: SpeedrunLaunchRequest) => void;
+  liveClassTimer?: LiveClassTimerState;
+  onStartManualClassTimer?: (minutes: number, label?: string) => void;
+  onShowClassTimerOverlay?: () => void;
+  booksInitialSubject?: string | null;
 }
 
 export function StudyHubPage({
@@ -124,6 +134,7 @@ export function StudyHubPage({
   activeSubTab,
   onChangeSubTab,
   timetable,
+  exemptions = [],
   tests,
   homework,
   oneOffTasks,
@@ -175,6 +186,10 @@ export function StudyHubPage({
   speedrunLaunchRequest = null,
   onConsumeSpeedrunLaunch,
   onLaunchSpeedrun,
+  liveClassTimer,
+  onStartManualClassTimer,
+  onShowClassTimerOverlay,
+  booksInitialSubject = null,
 }: StudyHubPageProps) {
   const uniqueSubjects = useMemo(() => {
     const set = new Set<string>();
@@ -188,6 +203,7 @@ export function StudyHubPage({
     { id: 'focus', label: tr(lang, 'Skupienie', 'Focus'), icon: Timer },
     { id: 'flashcards', label: tr(lang, 'Fiszki i Quiz', 'Cards & Quiz'), icon: Layers },
     { id: 'notebooks', label: tr(lang, 'Notatnik i Wzory', 'Notes & Formulas'), icon: BookOpen },
+    { id: 'books', label: tr(lang, 'Podręczniki', 'Books & Scans'), icon: BookMarked },
     { id: 'matura', label: tr(lang, 'Matura / E8', 'Matura / E8'), icon: Award },
     { id: 'grades', label: tr(lang, 'Oceny i 50%', 'Grades & 50%'), icon: GraduationCap },
     { id: 'radar', label: tr(lang, 'Radar i Nawyki', 'Radar & Habits'), icon: Flame },
@@ -195,7 +211,7 @@ export function StudyHubPage({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-28 sm:pb-12 space-y-5">
-      {/* Header + Scrollable 6-Tab Study Switcher */}
+      {/* Header + Scrollable Study Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -205,8 +221,8 @@ export function StudyHubPage({
             <p className="text-xs text-slate-500 dark:text-zinc-400">
               {tr(
                 lang,
-                'Skupienie, fiszki z quizem błyskawicznym, notatki z lekcji, wzory CKE, oceny i radar NP',
-                'Focus timer, flashcards & lightning cram, lesson notes, CKE formulas, grades, and NP radar',
+                'Skupienie, fiszki i quizy, notatki, cyfrowe podręczniki ze skanami, wzory CKE, oceny i radar NP',
+                'Focus timer, flashcards & quizzes, notes, offline digital textbooks & scans, formulas, grades, and NP radar',
               )}
             </p>
           </div>
@@ -303,8 +319,25 @@ export function StudyHubPage({
           onSaveBookmarkedFormulas={onSaveBookmarkedFormulas}
           onLaunchFocus={onLaunchFocus}
           onLaunchSpeedrun={onLaunchSpeedrun}
+          liveClassTimer={liveClassTimer}
+          onStartManualClassTimer={onStartManualClassTimer}
+          onShowClassTimerOverlay={onShowClassTimerOverlay}
           onSharePack={onSharePack}
           onCreateFlashcardsFromNote={onCreateFlashcardsFromNote}
+        />
+      )}
+
+      {activeSubTab === 'books' && (
+        <StudyBooksTab
+          lang={lang}
+          todayYmd={todayYmd}
+          subjects={uniqueSubjects}
+          timetable={timetable}
+          exemptions={exemptions}
+          notes={subjectNotes}
+          liveClassTimer={liveClassTimer}
+          initialSubjectFilter={booksInitialSubject}
+          onSaveNotes={onSaveSubjectNotes}
         />
       )}
 
