@@ -245,13 +245,9 @@ export function LightningCramPanel({
     setPhase('playing');
   };
 
-  // Countdown tick for timed modes
+  // Countdown tick for timed modes (never depends on score/answers so fast play cannot stall the timer)
   useEffect(() => {
     if (phase !== 'playing' || isRematch || durationSec === 0) return;
-    if (timeLeft <= 0) {
-      finishRound(score, correctCount, answeredCount, bestStreak);
-      return;
-    }
     const id = window.setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
@@ -262,7 +258,7 @@ export function LightningCramPanel({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [phase, isRematch, durationSec, timeLeft, finishRound, score, correctCount, answeredCount, bestStreak]);
+  }, [phase, isRematch, durationSec]);
 
   // Trigger finish when timer hits 0
   useEffect(() => {

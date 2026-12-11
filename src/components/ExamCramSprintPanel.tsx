@@ -311,14 +311,46 @@ export function ExamCramSprintPanel({
       phase === 'stage3' ||
       phase === 'stage-break'
     ) {
+      let savedPhase: SprintCheckpointPayload['phase'] = phase;
+      let savedNextStageAfterBreak: 2 | 3 = nextStageAfterBreak;
+      let savedStage1Idx = stage1Idx;
+      let savedStage2Idx = stage2Idx;
+      let savedStage3Idx = stage3Idx;
+
+      if (phase === 'stage1' && answered) {
+        if (stage1Idx + 1 < stage1Questions.length) {
+          savedStage1Idx = stage1Idx + 1;
+        } else {
+          savedPhase = 'stage-break';
+          savedNextStageAfterBreak = 2;
+          savedStage1Idx = stage1Questions.length;
+        }
+      } else if (phase === 'stage2' && answered) {
+        if (stage2Idx + 1 < stage2Questions.length) {
+          savedStage2Idx = stage2Idx + 1;
+        } else {
+          savedPhase = 'stage-break';
+          savedNextStageAfterBreak = 3;
+          savedStage2Idx = stage2Questions.length;
+        }
+      } else if (phase === 'stage3' && answered) {
+        if (stage3Idx + 1 < stage3Questions.length) {
+          savedStage3Idx = stage3Idx + 1;
+        } else {
+          clearQuizCheckpoint('sprint');
+          setSavedCheckpoint(null);
+          return;
+        }
+      }
+
       const stageLabel =
-        phase === 'stage1'
-          ? tr(lang, `Etap 1/3 · ${stage1Idx + 1}/${stage1Questions.length}`, `Stage 1/3 · ${stage1Idx + 1}/${stage1Questions.length}`)
-          : phase === 'stage2'
-            ? tr(lang, `Etap 2/3 · ${stage2Idx + 1}/${stage2Questions.length}`, `Stage 2/3 · ${stage2Idx + 1}/${stage2Questions.length}`)
-            : phase === 'stage3'
-              ? tr(lang, `Etap 3/3 · ${stage3Idx + 1}/${stage3Questions.length}`, `Stage 3/3 · ${stage3Idx + 1}/${stage3Questions.length}`)
-              : tr(lang, `Przerwa przed Etapem ${nextStageAfterBreak}`, `Break before Stage ${nextStageAfterBreak}`);
+        savedPhase === 'stage1'
+          ? tr(lang, `Etap 1/3 · ${savedStage1Idx + 1}/${stage1Questions.length}`, `Stage 1/3 · ${savedStage1Idx + 1}/${stage1Questions.length}`)
+          : savedPhase === 'stage2'
+            ? tr(lang, `Etap 2/3 · ${savedStage2Idx + 1}/${stage2Questions.length}`, `Stage 2/3 · ${savedStage2Idx + 1}/${stage2Questions.length}`)
+            : savedPhase === 'stage3'
+              ? tr(lang, `Etap 3/3 · ${savedStage3Idx + 1}/${stage3Questions.length}`, `Stage 3/3 · ${savedStage3Idx + 1}/${stage3Questions.length}`)
+              : tr(lang, `Przerwa przed Etapem ${savedNextStageAfterBreak}`, `Break before Stage ${savedNextStageAfterBreak}`);
 
       const totalAnsweredSoFar =
         (phase === 'stage1' ? stage1Idx : stage1Questions.length) +
@@ -329,7 +361,7 @@ export function ExamCramSprintPanel({
       const accuracyPct =
         totalAnsweredSoFar > 0 ? Math.round((totalRightSoFar / totalAnsweredSoFar) * 100) : undefined;
 
-      saveQuizCheckpoint<SprintCheckpointPayload>({
+      const saved = saveQuizCheckpoint<SprintCheckpointPayload>({
         mode: 'sprint',
         sourceKey: selectedTest?.id ?? selectedTestId,
         sourceLabel: selectedTest
@@ -339,21 +371,22 @@ export function ExamCramSprintPanel({
         accuracyPct,
         payload: {
           selectedTestId: selectedTest?.id ?? selectedTestId,
-          phase,
-          nextStageAfterBreak,
+          phase: savedPhase,
+          nextStageAfterBreak: savedNextStageAfterBreak,
           stage1Questions,
-          stage1Idx,
+          stage1Idx: savedStage1Idx,
           stage1Correct,
           stage1MissedItems,
           stage2Questions,
-          stage2Idx,
+          stage2Idx: savedStage2Idx,
           stage2Correct,
           stage3Questions,
-          stage3Idx,
+          stage3Idx: savedStage3Idx,
           stage3Correct,
           missedLog,
         },
       });
+      if (saved) setSavedCheckpoint(saved);
     }
   }, [
     phase,
@@ -564,7 +597,21 @@ export function ExamCramSprintPanel({
     }
 
     if (phase === 'stage-break') {
-      setPhase(nextStageAfterBreak === 2 ? 'stage2' : 'stage3');
+      if (nextStageAfterBreak === 2) {
+        if (stage2Questions.length === 0) {
+          const s2 = buildStage2From(assembled.items, stage1MissedItems);
+          setStage2Questions(s2);
+          setStage2Idx(0);
+        }
+        setPhase('stage2');
+      } else {
+        if (stage3Questions.length === 0) {
+          const s3 = buildStage3From(assembled.items, missedLog);
+          setStage3Questions(s3);
+          setStage3Idx(0);
+        }
+        setPhase('stage3');
+      }
     }
   }, [
     assembled,

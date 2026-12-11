@@ -1,4 +1,4 @@
-import { useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -418,11 +418,32 @@ export function SpeedrunPackCreatorModal({
     return parseBulkStudyText(bulkRaw, { swapSides, todayYmd });
   }, [bulkRaw, swapSides, todayYmd]);
 
+  const committingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      committingRef.current = false;
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopySuperPrompt = async () => {
     try {
       await navigator.clipboard.writeText(effectivePromptText);
       setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2400);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedPrompt(false);
+      }, 2400);
     } catch {
       setErrorMessage(
         tr(lang, 'Nie udało się skopiować do schowka.', 'Could not copy prompt to clipboard.'),
@@ -432,8 +453,13 @@ export function SpeedrunPackCreatorModal({
 
   const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    const lowerName = file.name.toLowerCase();
+    const isSupportedType =
+      ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type.toLowerCase()) ||
+      /\.(png|jpe?g|webp)$/i.test(lowerName);
+    if (!isSupportedType) {
       setGeminiError(tr(lang, 'Obsługiwane formaty: PNG, JPG, WebP.', 'Only PNG, JPG, WebP supported.'));
       return;
     }
@@ -441,12 +467,18 @@ export function SpeedrunPackCreatorModal({
       setGeminiError(tr(lang, 'Maksymalny rozmiar zdjęcia to 4,5 MB.', 'Maximum image size is 4.5 MB.'));
       return;
     }
+    const normalizedMime =
+      file.type.toLowerCase() === 'image/png' || lowerName.endsWith('.png')
+        ? 'image/png'
+        : file.type.toLowerCase() === 'image/webp' || lowerName.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg';
     setGeminiError(null);
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       setPhotoPreviewUrl(dataUrl);
-      setPhotoMime(file.type);
+      setPhotoMime(normalizedMime);
       setPhotoBase64(dataUrl.replace(/^data:[^;]+;base64,/, ''));
     };
     reader.readAsDataURL(file);
@@ -526,7 +558,8 @@ export function SpeedrunPackCreatorModal({
   };
 
   const commitCards = (cards: FlashcardItem[], deckTitle: string, deckSubject: string) => {
-    if (cards.length === 0) return;
+    if (cards.length === 0 || committingRef.current) return;
+    committingRef.current = true;
     const nowIso = new Date().toISOString();
 
     if (targetMode === 'append' && appendDeck) {
@@ -543,7 +576,11 @@ export function SpeedrunPackCreatorModal({
           `Added ${addedCount} new items${updatedCount > 0 ? ` and enriched ${updatedCount}` : ''} in "${appendDeck.title}" (total: ${mergedCards.length}).`,
         ),
       );
-      setTimeout(() => onClose(), 650);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        onClose();
+      }, 650);
       return;
     }
 
@@ -564,7 +601,11 @@ export function SpeedrunPackCreatorModal({
         `Created "${created.title}" (${cards.length} items).`,
       ),
     );
-    setTimeout(() => onClose(), 550);
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, 550);
   };
 
   if (!isOpen) return null;
@@ -575,6 +616,7 @@ export function SpeedrunPackCreatorModal({
 
   return (
     <div
+      data-no-swipe="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-slate-950/60 dark:bg-black/80 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"

@@ -20,7 +20,6 @@ import {
   recordSpeedrunAnswer,
   recordSpeedrunSessionComplete,
   saveQuizCheckpoint,
-  shuffleList,
   type SavedQuizCheckpoint,
   type SpeedrunItem,
 } from '../utils/speedrunEngines';
@@ -99,13 +98,27 @@ export function AdaptiveLearnPanel({
   const [savedMistakes, setSavedMistakes] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+  const itemsRef = useRef(items);
+  const fallbackPoolRef = useRef(fallbackPool);
+  itemsRef.current = items;
+  fallbackPoolRef.current = fallbackPool;
+
+  const clearAutoAdvanceTimer = useCallback(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearAutoAdvanceTimer, [clearAutoAdvanceTimer]);
 
   const currentEntry = queue[0] ?? null;
 
   const mcPack = useMemo(() => {
     if (!currentEntry || currentEntry.stage !== 'mc') return null;
-    return buildSmartMcOptions(currentEntry.item, items, fallbackPool);
-  }, [currentEntry, items, fallbackPool]);
+    return buildSmartMcOptions(currentEntry.item, itemsRef.current, fallbackPoolRef.current);
+  }, [currentEntry]);
 
   const startChunk = useCallback((pool: SpeedrunItem[], startAt: number, size: number) => {
     const slice = pool.slice(startAt, startAt + size);
@@ -131,13 +144,10 @@ export function AdaptiveLearnPanel({
 
   const handleStart = () => {
     if (items.length === 0) return;
+    clearAutoAdvanceTimer();
     clearQuizCheckpoint('adaptive');
     setSavedCheckpoint(null);
-    // Prioritize new & learning items before already mastered ones
-    const ordered = [
-      ...shuffleList(items.filter((i) => i.masteryLevel !== 'mastered')),
-      ...shuffleList(items.filter((i) => i.masteryLevel === 'mastered')),
-    ];
+    const ordered = [...items];
     setAllSessionItems(ordered);
     setMasteredIds(new Set());
     setMissedIds(new Set());
@@ -151,6 +161,7 @@ export function AdaptiveLearnPanel({
 
   const handleResumeCheckpoint = () => {
     if (!savedCheckpoint) return;
+    clearAutoAdvanceTimer();
     const p = savedCheckpoint.payload;
     setChunkSize(p.chunkSize);
     setAllSessionItems(p.allSessionItems);
@@ -168,6 +179,7 @@ export function AdaptiveLearnPanel({
   };
 
   const handleDiscardCheckpoint = () => {
+    clearAutoAdvanceTimer();
     clearQuizCheckpoint('adaptive');
     setSavedCheckpoint(null);
   };
@@ -177,7 +189,7 @@ export function AdaptiveLearnPanel({
     if ((phase === 'active' || phase === 'round-clear') && allSessionItems.length > 0) {
       const accuracyPct =
         answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : undefined;
-      saveQuizCheckpoint<AdaptiveCheckpointPayload>({
+      const saved = saveQuizCheckpoint<AdaptiveCheckpointPayload>({
         mode: 'adaptive',
         sourceKey,
         sourceLabel,
@@ -201,6 +213,7 @@ export function AdaptiveLearnPanel({
           correctCount,
         },
       });
+      if (saved) setSavedCheckpoint(saved);
     }
   }, [
     phase,
@@ -229,6 +242,7 @@ export function AdaptiveLearnPanel({
 
   const advanceQueue = useCallback(
     (isRight: boolean) => {
+      clearAutoAdvanceTimer();
       if (!currentEntry) return;
       const rest = queue.slice(1);
       const nextQueue: QueueEntry[] = [...rest];
@@ -304,6 +318,7 @@ export function AdaptiveLearnPanel({
       allSessionItems.length,
       onMarkItemResult,
       onStatsChange,
+      clearAutoAdvanceTimer,
     ],
   );
 
@@ -315,10 +330,14 @@ export function AdaptiveLearnPanel({
       setRevealed(true);
       setWasCorrect(correct);
       if (correct) {
-        window.setTimeout(() => advanceQueue(true), 420);
+        clearAutoAdvanceTimer();
+        autoAdvanceTimerRef.current = window.setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          advanceQueue(true);
+        }, 420);
       }
     },
-    [currentEntry, mcPack, revealed, advanceQueue],
+    [currentEntry, mcPack, revealed, advanceQueue, clearAutoAdvanceTimer],
   );
 
   const handleSubmitTyped = useCallback(() => {
@@ -327,9 +346,13 @@ export function AdaptiveLearnPanel({
     setRevealed(true);
     setWasCorrect(correct);
     if (correct) {
-      window.setTimeout(() => advanceQueue(true), 520);
+      clearAutoAdvanceTimer();
+      autoAdvanceTimerRef.current = window.setTimeout(() => {
+        autoAdvanceTimerRef.current = null;
+        advanceQueue(true);
+      }, 520);
     }
-  }, [currentEntry, revealed, typedValue, strictTyping, advanceQueue]);
+  }, [currentEntry, revealed, typedValue, strictTyping, advanceQueue, clearAutoAdvanceTimer]);
 
   const handleOverrideCorrect = useCallback(() => {
     if (!revealed || wasCorrect) return;
@@ -666,6 +689,7 @@ export function AdaptiveLearnPanel({
           <button
             type="button"
             onClick={() => {
+              clearAutoAdvanceTimer();
               setSavedCheckpoint(loadQuizCheckpoint<AdaptiveCheckpointPayload>('adaptive'));
               setPhase('setup');
             }}

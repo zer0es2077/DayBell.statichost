@@ -4,6 +4,7 @@ import type { AppLanguage } from '../types';
 import { tr } from '../utils/i18n';
 import {
   loadMatchBestMs,
+  normalizeMatchKey,
   recordSpeedrunAnswer,
   recordSpeedrunSessionComplete,
   saveMatchBestMs,
@@ -26,6 +27,8 @@ interface MatchTile {
   pairId: string;
   side: 'front' | 'back';
   text: string;
+  pairFrontKey: string;
+  pairBackKey: string;
 }
 
 function formatSec(ms: number): string {
@@ -44,7 +47,7 @@ export function RapidMatchGridPanel({
   const [pairTarget, setPairTarget] = useState<6 | 8>(6);
   const [phase, setPhase] = useState<'setup' | 'playing' | 'finished'>('setup');
   const [tiles, setTiles] = useState<MatchTile[]>([]);
-  const [matchedPairIds, setMatchedPairIds] = useState<Set<string>>(new Set());
+  const [matchedTileIds, setMatchedTileIds] = useState<Set<string>>(new Set());
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
   const [wrongTileIds, setWrongTileIds] = useState<[string, string] | null>(null);
   const [penaltyMs, setPenaltyMs] = useState(0);
@@ -96,21 +99,27 @@ export function RapidMatchGridPanel({
     const chosen = shuffleList(items).slice(0, Math.min(targetPairs, items.length));
     const built: MatchTile[] = [];
     chosen.forEach((item) => {
+      const pairFrontKey = normalizeMatchKey(item.front);
+      const pairBackKey = normalizeMatchKey(item.back);
       built.push({
         tileId: `f::${item.id}`,
         pairId: item.id,
         side: 'front',
         text: item.front,
+        pairFrontKey,
+        pairBackKey,
       });
       built.push({
         tileId: `b::${item.id}`,
         pairId: item.id,
         side: 'back',
         text: item.back,
+        pairFrontKey,
+        pairBackKey,
       });
     });
     setTiles(shuffleList(built));
-    setMatchedPairIds(new Set());
+    setMatchedTileIds(new Set());
     setSelectedTileId(null);
     setWrongTileIds(null);
     setPenaltyMs(0);
@@ -123,7 +132,7 @@ export function RapidMatchGridPanel({
 
   const handleTapTile = (tile: MatchTile) => {
     if (phase !== 'playing') return;
-    if (matchedPairIds.has(tile.pairId)) return;
+    if (matchedTileIds.has(tile.tileId)) return;
     if (wrongTileIds) return;
 
     if (!selectedTileId) {
@@ -142,15 +151,23 @@ export function RapidMatchGridPanel({
       return;
     }
 
-    if (first.pairId === tile.pairId && first.side !== tile.side) {
-      const nextMatched = new Set(matchedPairIds);
-      nextMatched.add(tile.pairId);
-      setMatchedPairIds(nextMatched);
+    const isOppositeSide = first.side !== tile.side;
+    const isValidMatch =
+      isOppositeSide &&
+      (first.pairId === tile.pairId ||
+        (first.pairBackKey.length > 0 && first.pairBackKey === tile.pairBackKey) ||
+        (first.pairFrontKey.length > 0 && first.pairFrontKey === tile.pairFrontKey));
+
+    if (isValidMatch) {
+      const nextMatched = new Set(matchedTileIds);
+      nextMatched.add(first.tileId);
+      nextMatched.add(tile.tileId);
+      setMatchedTileIds(nextMatched);
       setSelectedTileId(null);
       recordSpeedrunAnswer(true);
       onStatsChange?.();
 
-      if (nextMatched.size === tiles.length / 2) {
+      if (nextMatched.size >= tiles.length) {
         const rawEnd = startedAtRef.current ? performance.now() - startedAtRef.current : elapsedMs;
         const total = Math.round(rawEnd + (calmNoTimer ? 0 : penaltyMs));
         stopTimer();
@@ -379,7 +396,7 @@ export function RapidMatchGridPanel({
             </span>
           )}
           <span className="text-slate-500 dark:text-zinc-400">
-            {matchedPairIds.size}/{tiles.length / 2}
+            {Math.floor(matchedTileIds.size / 2)}/{tiles.length / 2}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -401,7 +418,7 @@ export function RapidMatchGridPanel({
       {/* Match Tile Board */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
         {tiles.map((tile) => {
-          const isMatched = matchedPairIds.has(tile.pairId);
+          const isMatched = matchedTileIds.has(tile.tileId);
           const isSelected = selectedTileId === tile.tileId;
           const isWrong =
             wrongTileIds !== null &&

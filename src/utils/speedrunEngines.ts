@@ -1472,17 +1472,20 @@ function readCheckpointMap(): Record<string, SavedQuizCheckpoint> {
 
 export function saveQuizCheckpoint<T>(
   checkpoint: Omit<SavedQuizCheckpoint<T>, 'version' | 'savedAt'>,
-): void {
+): SavedQuizCheckpoint<T> | null {
   try {
     const map = readCheckpointMap();
-    map[checkpoint.mode] = {
+    const entry: SavedQuizCheckpoint<T> = {
       ...checkpoint,
       version: 1,
       savedAt: Date.now(),
     };
+    map[checkpoint.mode] = entry;
     localStorage.setItem(CHECKPOINTS_KEY, JSON.stringify(map));
+    return entry;
   } catch {
     // ignore quota errors
+    return null;
   }
 }
 

@@ -20,7 +20,6 @@ import {
   recordSpeedrunAnswer,
   recordSpeedrunSessionComplete,
   saveQuizCheckpoint,
-  shuffleList,
   type SavedQuizCheckpoint,
   type SpeedrunItem,
 } from '../utils/speedrunEngines';
@@ -79,6 +78,7 @@ export function AudioOralDrillPanel({
   const [stepStage, setStepStage] = useState<StepStage>('speaking-q');
   const [countdown, setCountdown] = useState<number>(5);
   const [paused, setPaused] = useState(false);
+  const [turnSeq, setTurnSeq] = useState(0);
   const [savedCheckpoint, setSavedCheckpoint] =
     useState<SavedQuizCheckpoint<OralCheckpointPayload> | null>(() =>
       loadQuizCheckpoint<OralCheckpointPayload>('oral'),
@@ -202,24 +202,25 @@ export function AudioOralDrillPanel({
     [stopSpeechAndTimers, pauseSeconds, speakText, startThinkingCountdown],
   );
 
-  // Trigger speech whenever currentItem changes while playing and unpaused
+  // Trigger speech whenever currentItem or turnSeq changes while playing and unpaused
   const activeItemId = currentItem?.id ?? null;
   useEffect(() => {
     if (phase !== 'playing' || paused || !currentItem) return;
     playCurrentQuestion(currentItem);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, activeItemId, paused]);
+  }, [phase, activeItemId, paused, turnSeq]);
 
   const startDrill = () => {
     if (items.length === 0) return;
     clearQuizCheckpoint('oral');
     setSavedCheckpoint(null);
-    const shuffled = shuffleList(items);
-    setQueue(shuffled);
-    setInitialCount(shuffled.length);
+    const ordered = [...items];
+    setQueue(ordered);
+    setInitialCount(ordered.length);
     setMasteredCount(0);
     setRepeatCount(0);
     setPaused(false);
+    setTurnSeq((n) => n + 1);
     setPhase('playing');
   };
 
@@ -235,6 +236,7 @@ export function AudioOralDrillPanel({
     setRepeatCount(p.repeatCount);
     setInitialCount(p.initialCount);
     setPaused(false);
+    setTurnSeq((n) => n + 1);
     setPhase('playing');
   };
 
@@ -248,7 +250,7 @@ export function AudioOralDrillPanel({
       const totalGrades = masteredCount + repeatCount;
       const accuracyPct =
         totalGrades > 0 ? Math.round((masteredCount / totalGrades) * 100) : undefined;
-      saveQuizCheckpoint<OralCheckpointPayload>({
+      const saved = saveQuizCheckpoint<OralCheckpointPayload>({
         mode: 'oral',
         sourceKey,
         sourceLabel,
@@ -269,6 +271,7 @@ export function AudioOralDrillPanel({
           autoReveal,
         },
       });
+      if (saved) setSavedCheckpoint(saved);
     }
   }, [
     phase,
@@ -305,6 +308,7 @@ export function AudioOralDrillPanel({
           setPhase('summary');
         } else {
           setQueue(rest);
+          setTurnSeq((n) => n + 1);
         }
       } else {
         setRepeatCount((c) => c + 1);
@@ -312,6 +316,7 @@ export function AudioOralDrillPanel({
         const insertAt = Math.min(2, rest.length);
         const nextQueue = [...rest.slice(0, insertAt), currentItem, ...rest.slice(insertAt)];
         setQueue(nextQueue);
+        setTurnSeq((n) => n + 1);
       }
     },
     [currentItem, queue, stopSpeechAndTimers, onMarkItemResult, onStatsChange],

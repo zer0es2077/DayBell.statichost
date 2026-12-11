@@ -22,7 +22,6 @@ import {
   recordSpeedrunAnswer,
   recordSpeedrunSessionComplete,
   saveQuizCheckpoint,
-  shuffleList,
   type ClozeQuestion,
   type SavedQuizCheckpoint,
   type SpeedrunItem,
@@ -92,6 +91,16 @@ export function ClozeTrueFalseBlitzPanel({
   const [savedMistakes, setSavedMistakes] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
+
+  const clearAutoAdvanceTimer = useCallback(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearAutoAdvanceTimer, [clearAutoAdvanceTimer]);
 
   const totalCount = variant === 'cloze' ? clozeList.length : tfList.length;
   const activeCloze = variant === 'cloze' ? clozeList[idx] ?? null : null;
@@ -99,14 +108,15 @@ export function ClozeTrueFalseBlitzPanel({
 
   const startSession = (sourcePool: SpeedrunItem[] = items, mode: BlitzVariant = variant) => {
     if (sourcePool.length === 0) return;
+    clearAutoAdvanceTimer();
     clearQuizCheckpoint('blitz');
     setSavedCheckpoint(null);
-    const shuffled = shuffleList(sourcePool).slice(0, 25);
+    const ordered = [...sourcePool];
     if (mode === 'cloze') {
-      setClozeList(shuffled.map((item) => buildClozeQuestion(item, items, fallbackPool)));
+      setClozeList(ordered.map((item) => buildClozeQuestion(item, items, fallbackPool)));
       setTfList([]);
     } else {
-      setTfList(shuffled.map((item) => buildTrueFalseQuestion(item, items, fallbackPool, lang)));
+      setTfList(ordered.map((item) => buildTrueFalseQuestion(item, items, fallbackPool, lang)));
       setClozeList([]);
     }
     setVariant(mode);
@@ -125,6 +135,7 @@ export function ClozeTrueFalseBlitzPanel({
 
   const handleResumeCheckpoint = () => {
     if (!savedCheckpoint) return;
+    clearAutoAdvanceTimer();
     const p = savedCheckpoint.payload;
     setVariant(p.variant);
     setClozeInputMode(p.clozeInputMode);
@@ -144,33 +155,40 @@ export function ClozeTrueFalseBlitzPanel({
   };
 
   const handleDiscardCheckpoint = () => {
+    clearAutoAdvanceTimer();
     clearQuizCheckpoint('blitz');
     setSavedCheckpoint(null);
   };
 
   useEffect(() => {
     if (phase === 'playing' && totalCount > 0) {
-      const answeredSoFar = idx + (revealed ? 1 : 0);
+      const nextIdx = revealed ? idx + 1 : idx;
+      if (nextIdx >= totalCount) {
+        clearQuizCheckpoint('blitz');
+        setSavedCheckpoint(null);
+        return;
+      }
       const accuracyPct =
-        answeredSoFar > 0 ? Math.round((score / answeredSoFar) * 100) : undefined;
-      saveQuizCheckpoint<BlitzCheckpointPayload>({
+        nextIdx > 0 ? Math.round((score / nextIdx) * 100) : undefined;
+      const saved = saveQuizCheckpoint<BlitzCheckpointPayload>({
         mode: 'blitz',
         sourceKey,
         sourceLabel,
-        progressLabel: `${variant === 'tf' ? tr(lang, 'P/F', 'T/F') : 'Cloze'} · ${idx + 1}/${totalCount}`,
+        progressLabel: `${variant === 'tf' ? tr(lang, 'P/F', 'T/F') : 'Cloze'} · ${nextIdx + 1}/${totalCount}`,
         accuracyPct,
         payload: {
           variant,
           clozeInputMode,
           clozeList,
           tfList,
-          idx,
+          idx: nextIdx,
           score,
           streak,
           bestStreak,
           missedItems,
         },
       });
+      if (saved) setSavedCheckpoint(saved);
     }
   }, [
     phase,
@@ -191,6 +209,7 @@ export function ClozeTrueFalseBlitzPanel({
   ]);
 
   const advance = useCallback(() => {
+    clearAutoAdvanceTimer();
     setRevealed(false);
     setWasCorrect(null);
     setTypedBlank('');
@@ -204,7 +223,7 @@ export function ClozeTrueFalseBlitzPanel({
     } else {
       setIdx((i) => i + 1);
     }
-  }, [idx, totalCount, onStatsChange]);
+  }, [idx, totalCount, onStatsChange, clearAutoAdvanceTimer]);
 
   const recordOutcome = useCallback(
     (item: SpeedrunItem, isRight: boolean) => {
@@ -217,7 +236,11 @@ export function ClozeTrueFalseBlitzPanel({
         setScore((s) => s + 1);
         setStreak(nextStreak);
         setBestStreak((b) => Math.max(b, nextStreak));
-        window.setTimeout(() => advance(), 480);
+        clearAutoAdvanceTimer();
+        autoAdvanceTimerRef.current = window.setTimeout(() => {
+          autoAdvanceTimerRef.current = null;
+          advance();
+        }, 480);
       } else {
         setStreak(0);
         setMissedItems((prev) =>
@@ -225,7 +248,7 @@ export function ClozeTrueFalseBlitzPanel({
         );
       }
     },
-    [advance, streak, onStatsChange],
+    [advance, streak, onStatsChange, clearAutoAdvanceTimer],
   );
 
   const answerTf = useCallback(
@@ -467,7 +490,7 @@ export function ClozeTrueFalseBlitzPanel({
 
         <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
           <span>{sourceLabel}</span>
-          <span>{tr(lang, `Do ${Math.min(25, items.length)} pytań`, `Up to ${Math.min(25, items.length)} items`)}</span>
+          <span>{tr(lang, `${items.length} pytań`, `${items.length} items`)}</span>
         </div>
 
         <button
@@ -569,6 +592,7 @@ export function ClozeTrueFalseBlitzPanel({
           <button
             type="button"
             onClick={() => {
+              clearAutoAdvanceTimer();
               setSavedCheckpoint(loadQuizCheckpoint<BlitzCheckpointPayload>('blitz'));
               setPhase('setup');
             }}

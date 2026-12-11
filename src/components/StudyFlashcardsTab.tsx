@@ -312,8 +312,22 @@ export function StudyFlashcardsTab({
     (runOptions.calmNoTimer ? 1 : 0);
 
   const allDeckFallbackPool = useMemo<SpeedrunItem[]>(
-    () => decks.flatMap((d) => d.cards.map((c) => cardToSpeedrunItem(c, d))),
-    [decks],
+    () =>
+      decks.flatMap((d) =>
+        d.cards.map((c) => {
+          const item = cardToSpeedrunItem(c, d);
+          return runOptions.swapSides
+            ? {
+                ...item,
+                front: item.back,
+                back: item.front,
+                distractors: undefined,
+                cloze: undefined,
+              }
+            : item;
+        }),
+      ),
+    [decks, runOptions.swapSides],
   );
 
   const upcomingTests = useMemo(
@@ -446,11 +460,23 @@ export function StudyFlashcardsTab({
     if (selectedDeckId === deckId) {
       setSelectedDeckId(next[0]?.id ?? null);
     }
-    if (drillingDeckId === deckId) {
+    if (drillingDeckId === deckId || savedSm2Checkpoint?.sourceKey === deckId) {
       setDrillingDeckId(null);
       setDrillQueue([]);
       clearQuizCheckpoint('sm2-drill');
       setSavedSm2Checkpoint(null);
+    }
+    if (quizDeckId === deckId) {
+      setQuizDeckId(next[0]?.id ?? '');
+      if (quizActive) {
+        setQuizActive(false);
+        setQuizFinished(false);
+        setQuizQuestions([]);
+      }
+    }
+    if (savedQuizCheckpoint?.sourceKey === deckId) {
+      clearQuizCheckpoint('classic-quiz');
+      setSavedQuizCheckpoint(null);
     }
   };
 
@@ -492,7 +518,7 @@ export function StudyFlashcardsTab({
   useEffect(() => {
     if (drillingDeck && drillQueue.length > 0) {
       const total = drillCompletedCount + drillQueue.length;
-      saveQuizCheckpoint<Sm2CheckpointPayload>({
+      const saved = saveQuizCheckpoint<Sm2CheckpointPayload>({
         mode: 'sm2-drill',
         sourceKey: drillingDeck.id,
         sourceLabel: `${drillingDeck.subject}: ${drillingDeck.title}`,
@@ -507,6 +533,7 @@ export function StudyFlashcardsTab({
           drillCompletedCount,
         },
       });
+      if (saved) setSavedSm2Checkpoint(saved);
     }
   }, [drillingDeck, drillQueue, drillCompletedCount, lang]);
 
@@ -647,26 +674,32 @@ export function StudyFlashcardsTab({
   // Auto-save Classic Quiz checkpoint
   useEffect(() => {
     if (quizActive && quizQuestions.length > 0) {
-      const answeredCount = quizIndex + (quizRevealed ? 1 : 0);
+      const nextIdx = quizRevealed ? quizIndex + 1 : quizIndex;
+      if (nextIdx >= quizQuestions.length) {
+        clearQuizCheckpoint('classic-quiz');
+        setSavedQuizCheckpoint(null);
+        return;
+      }
       const accuracyPct =
-        answeredCount > 0 ? Math.round((quizScore / answeredCount) * 100) : undefined;
-      saveQuizCheckpoint<ClassicQuizCheckpointPayload>({
+        nextIdx > 0 ? Math.round((quizScore / nextIdx) * 100) : undefined;
+      const saved = saveQuizCheckpoint<ClassicQuizCheckpointPayload>({
         mode: 'classic-quiz',
         sourceKey: quizDeckId,
         sourceLabel: activeQuizDeck
           ? `${activeQuizDeck.subject}: ${activeQuizDeck.title}`
           : tr(lang, 'Quiz', 'Quiz'),
-        progressLabel: `${tr(lang, 'Pytanie', 'Q')} ${quizIndex + 1}/${quizQuestions.length}`,
+        progressLabel: `${tr(lang, 'Pytanie', 'Q')} ${nextIdx + 1}/${quizQuestions.length}`,
         accuracyPct,
         payload: {
           quizDeckId,
           quizFormat,
           quizQuestions,
-          quizIndex,
+          quizIndex: nextIdx,
           quizScore,
           quizMissedItems,
         },
       });
+      if (saved) setSavedQuizCheckpoint(saved);
     }
   }, [
     quizActive,
