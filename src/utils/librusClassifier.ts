@@ -1,4 +1,4 @@
-import type { AppLanguage, OptionalDecision } from '../types';
+import type { AppLanguage, OptionalDecision } from '../types.ts';
 
 const tr = (lang: AppLanguage, pl: string, en: string): string => (lang === 'en' ? en : pl);
 
