@@ -97,6 +97,7 @@ export function ClassTimerOverlay({
   if (prefs.collapsed) {
     return (
       <div
+        data-no-swipe="true"
         role="region"
         aria-label={tr(lang, 'Timer lekcji', 'Class timer')}
         className={positionClass}
@@ -133,6 +134,7 @@ export function ClassTimerOverlay({
 
   return (
     <aside
+      data-no-swipe="true"
       role="region"
       aria-label={tr(lang, 'Timer lekcji', 'Class timer')}
       className={`${positionClass} w-[268px] sm:w-[292px] max-w-[calc(100vw-24px)] rounded-xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border border-slate-200 dark:border-zinc-800 shadow-lg overflow-hidden`}

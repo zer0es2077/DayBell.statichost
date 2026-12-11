@@ -99,6 +99,18 @@ function openBookDb(): Promise<IDBDatabase> {
   });
 }
 
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
+
+export function isSupportedImageFile(file: File): boolean {
+  if (file.type && file.type.toLowerCase().startsWith('image/')) return true;
+  return IMAGE_EXT_RE.test(file.name || '');
+}
+
+export function isSupportedPdfFile(file: File): boolean {
+  if (file.type && file.type.toLowerCase() === 'application/pdf') return true;
+  return (file.name || '').toLowerCase().endsWith('.pdf');
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
   if (bytes < 1024 * 1024) {
@@ -117,16 +129,17 @@ function stripFileExtension(name: string): string {
  * Compresses a scanned textbook page while keeping small text, equations, and diagrams crisp.
  */
 async function processScanImage(
-  file: File,
+  source: Blob,
+  sourceName = 'scan',
   maxDimension = 2200,
   quality = 0.86,
 ): Promise<{ blob: Blob; mimeType: string; width: number; height: number }> {
-  const objectUrl = URL.createObjectURL(file);
+  const objectUrl = URL.createObjectURL(source);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error(`Could not decode image: ${file.name}`));
+      el.onerror = () => reject(new Error(`Could not decode image: ${sourceName}`));
       el.src = objectUrl;
     });
 
@@ -141,7 +154,7 @@ async function processScanImage(
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      return { blob: file, mimeType: file.type || 'image/jpeg', width, height };
+      return { blob: source, mimeType: source.type || 'image/jpeg', width, height };
     }
     ctx.drawImage(img, 0, 0, width, height);
 
@@ -155,8 +168,8 @@ async function processScanImage(
       canvas.toBlob((b) => resolve(b), 'image/jpeg', quality),
     );
     return {
-      blob: jpeg || file,
-      mimeType: jpeg?.type || file.type || 'image/jpeg',
+      blob: jpeg || source,
+      mimeType: jpeg?.type || source.type || 'image/jpeg',
       width,
       height,
     };
@@ -166,10 +179,11 @@ async function processScanImage(
 }
 
 async function generateCoverThumbnail(
-  file: File,
+  source: Blob,
+  sourceName = 'cover',
 ): Promise<{ blob: Blob; mimeType: string } | null> {
   try {
-    const res = await processScanImage(file, 440, 0.78);
+    const res = await processScanImage(source, sourceName, 440, 0.78);
     return { blob: res.blob, mimeType: res.mimeType };
   } catch {
     return null;
@@ -247,6 +261,7 @@ export async function createPdfBook(params: {
       tx.objectStore(PDFS_STORE).put(pdfRecord);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Could not save PDF book.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
     return book;
   } finally {
@@ -279,7 +294,7 @@ export async function createScanPackBook(params: {
 
   for (let i = 0; i < orderedFiles.length; i++) {
     const file = orderedFiles[i];
-    const processed = await processScanImage(file);
+    const processed = await processScanImage(file, file.name);
     totalBytes += processed.blob.size;
     pages.push({
       id: `page-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -296,7 +311,7 @@ export async function createScanPackBook(params: {
     });
   }
 
-  const cover = await generateCoverThumbnail(orderedFiles[0]);
+  const cover = await generateCoverThumbnail(orderedFiles[0], orderedFiles[0].name);
 
   const book: DigitalBookRecord = {
     id,
@@ -326,6 +341,7 @@ export async function createScanPackBook(params: {
       pages.forEach((p) => pStore.put(p));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Could not save scanned pages.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
     return book;
   } finally {
@@ -384,7 +400,7 @@ export async function appendPagesToScanBook(
   const newPages: StoredScanPage[] = [];
   for (let i = 0; i < orderedFiles.length; i++) {
     const file = orderedFiles[i];
-    const processed = await processScanImage(file);
+    const processed = await processScanImage(file, file.name);
     newPages.push({
       id: `page-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       bookId,
@@ -403,7 +419,9 @@ export async function appendPagesToScanBook(
   const allPages = [...existingPages, ...newPages];
   const totalBytes = allPages.reduce((sum, p) => sum + p.sizeBytes, 0);
   const cover =
-    existingPages.length === 0 ? await generateCoverThumbnail(orderedFiles[0]) : null;
+    existingPages.length === 0
+      ? await generateCoverThumbnail(orderedFiles[0], orderedFiles[0].name)
+      : null;
 
   const db = await openBookDb();
   try {
@@ -431,6 +449,7 @@ export async function appendPagesToScanBook(
         tx.oncomplete = () => resolve(nextBook);
       };
       tx.onerror = () => reject(tx.error || new Error('Could not append pages.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
 
     return { book: updatedBook, pages: allPages };
@@ -478,6 +497,7 @@ export async function updateDigitalBook(
         tx.oncomplete = () => resolve(next);
       };
       tx.onerror = () => reject(tx.error || new Error('Failed to update book.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
   } finally {
     db.close();
@@ -505,6 +525,7 @@ export async function updateScanPage(
         tx.oncomplete = () => resolve(next);
       };
       tx.onerror = () => reject(tx.error || new Error('Failed to update scan page.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
   } finally {
     db.close();
@@ -514,8 +535,9 @@ export async function updateScanPage(
 export async function reorderScanPages(
   bookId: string,
   orderedPageIds: string[],
-): Promise<StoredScanPage[]> {
+): Promise<{ book: DigitalBookRecord | null; pages: StoredScanPage[] }> {
   const pages = await getBookPages(bookId);
+  const previousFirstId = pages[0]?.id;
   const byId = new Map(pages.map((p) => [p.id, p]));
   const reordered: StoredScanPage[] = [];
   orderedPageIds.forEach((pid, idx) => {
@@ -530,16 +552,44 @@ export async function reorderScanPages(
     reordered.push({ ...leftover, order: reordered.length });
   }
 
+  const firstChanged = reordered[0]?.id !== previousFirstId;
+  const nextCover =
+    firstChanged && reordered[0]
+      ? await generateCoverThumbnail(reordered[0].blob, reordered[0].label)
+      : null;
+
   const db = await openBookDb();
   try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(PAGES_STORE, 'readwrite');
-      const store = tx.objectStore(PAGES_STORE);
-      reordered.forEach((p) => store.put(p));
-      tx.oncomplete = () => resolve();
+    const updatedBook = await new Promise<DigitalBookRecord | null>((resolve, reject) => {
+      const tx = db.transaction([BOOKS_STORE, PAGES_STORE], 'readwrite');
+      const bStore = tx.objectStore(BOOKS_STORE);
+      const pStore = tx.objectStore(PAGES_STORE);
+      reordered.forEach((p) => pStore.put(p));
+
+      if (!firstChanged) {
+        tx.oncomplete = () => resolve(null);
+      } else {
+        const req = bStore.get(bookId);
+        req.onsuccess = () => {
+          const existing = req.result as DigitalBookRecord | undefined;
+          if (!existing) {
+            tx.oncomplete = () => resolve(null);
+            return;
+          }
+          const nextBook: DigitalBookRecord = {
+            ...existing,
+            coverBlob: nextCover?.blob ?? existing.coverBlob,
+            coverMimeType: nextCover?.mimeType ?? existing.coverMimeType,
+            updatedAt: new Date().toISOString(),
+          };
+          bStore.put(nextBook);
+          tx.oncomplete = () => resolve(nextBook);
+        };
+      }
       tx.onerror = () => reject(tx.error || new Error('Failed to reorder pages.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
-    return reordered;
+    return { book: updatedBook, pages: reordered };
   } finally {
     db.close();
   }
@@ -550,10 +600,16 @@ export async function deleteScanPage(
   pageId: string,
 ): Promise<{ book: DigitalBookRecord; pages: StoredScanPage[] }> {
   const pages = await getBookPages(bookId);
+  const deletedWasFirst = pages[0]?.id === pageId;
   const remaining = pages
     .filter((p) => p.id !== pageId)
     .map((p, idx) => ({ ...p, order: idx }));
   const totalBytes = remaining.reduce((sum, p) => sum + p.sizeBytes, 0);
+
+  const refreshedCover =
+    deletedWasFirst && remaining[0]
+      ? await generateCoverThumbnail(remaining[0].blob, remaining[0].label)
+      : null;
 
   const db = await openBookDb();
   try {
@@ -576,12 +632,25 @@ export async function deleteScanPage(
           pageCount: remaining.length,
           lastPage: Math.max(1, Math.min(existing.lastPage, remaining.length || 1)),
           totalBytes,
+          coverBlob:
+            remaining.length === 0
+              ? undefined
+              : deletedWasFirst
+                ? refreshedCover?.blob ?? existing.coverBlob
+                : existing.coverBlob,
+          coverMimeType:
+            remaining.length === 0
+              ? undefined
+              : deletedWasFirst
+                ? refreshedCover?.mimeType ?? existing.coverMimeType
+                : existing.coverMimeType,
           updatedAt: new Date().toISOString(),
         };
         bStore.put(nextBook);
         tx.oncomplete = () => resolve(nextBook);
       };
       tx.onerror = () => reject(tx.error || new Error('Failed to delete page.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
 
     return { book: updatedBook, pages: remaining };
@@ -602,6 +671,7 @@ export async function deleteDigitalBook(bookId: string): Promise<void> {
       pages.forEach((p) => pStore.delete(p.id));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Failed to delete book.'));
+      tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted.'));
     });
   } finally {
     db.close();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -162,9 +162,21 @@ export function LessonNoteDrawer({
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit');
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
   const [cardsCreatedCount, setCardsCreatedCount] = useState<number | null>(null);
+  const loadedLessonKeyRef = useRef<string | null>(null);
+  const dirtyRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (!lesson) return;
+    if (!lesson) {
+      loadedLessonKeyRef.current = null;
+      dirtyRef.current = false;
+      return;
+    }
+    const lessonKey = `${lesson.id}|${lesson.date}`;
+    // Only reset editor state when opening a different lesson (not when saving creates existingNote for the same lesson)
+    if (loadedLessonKeyRef.current === lessonKey) return;
+    loadedLessonKeyRef.current = lessonKey;
+    dirtyRef.current = false;
+
     if (existingNote) {
       setNoteId(existingNote.id);
       setTitle(existingNote.title);
@@ -183,20 +195,24 @@ export function LessonNoteDrawer({
     setViewMode('edit');
     setSavedLabel(null);
     setCardsCreatedCount(null);
-  }, [lesson?.id, existingNote?.id, lang]);
+  }, [lesson, existingNote, lang]);
 
-  // Esc closes cleanly
+  // Esc closes cleanly and flushes unsaved edits
   useEffect(() => {
     if (!lesson) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
+        if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
+          persistCurrentNote();
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lesson, onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lesson, title, content, linkedTestId, photoIds, existingNote, onClose]);
 
   const subjectTests = useMemo(() => {
     if (!lesson) return [];
@@ -248,6 +264,7 @@ export function LessonNoteDrawer({
       ? notes.map((n) => (n.id === record.id ? record : n))
       : [record, ...notes];
     onSaveNotes(updated);
+    dirtyRef.current = false;
     const dt = new Date();
     setSavedLabel(
       `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`,
@@ -329,6 +346,7 @@ export function LessonNoteDrawer({
 
   return (
     <div
+      data-no-swipe="true"
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs sm:p-4"
       role="dialog"
       aria-modal="true"
@@ -367,9 +385,12 @@ export function LessonNoteDrawer({
             <input
               type="text"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                dirtyRef.current = true;
+              }}
               onBlur={() => {
-                if (content.trim() || photoIds.length > 0 || existingNote) {
+                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
                   persistCurrentNote();
                 }
               }}
@@ -380,7 +401,7 @@ export function LessonNoteDrawer({
           <button
             type="button"
             onClick={() => {
-              if (content.trim() || photoIds.length > 0) {
+              if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
                 persistCurrentNote();
               }
               onClose();
@@ -603,9 +624,12 @@ export function LessonNoteDrawer({
           {viewMode === 'edit' ? (
             <textarea
               value={content}
-              onChange={(e) => setContent(e.target.value)}
+              onChange={(e) => {
+                setContent(e.target.value);
+                dirtyRef.current = true;
+              }}
               onBlur={() => {
-                if (content.trim() || photoIds.length > 0 || existingNote) {
+                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
                   persistCurrentNote();
                 }
               }}

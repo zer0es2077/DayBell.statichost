@@ -69,6 +69,12 @@ export default defineConfig(() => {
               url: './?page=3',
               icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
+            {
+              name: 'Książki / Books',
+              short_name: 'Books',
+              url: './?page=4',
+              icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
           ],
         },
         workbox: {

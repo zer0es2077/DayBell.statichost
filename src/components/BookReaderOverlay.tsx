@@ -40,6 +40,7 @@ import {
   formatBytes,
   getBookPages,
   getBookPdfBlob,
+  isSupportedImageFile,
   reorderScanPages,
   updateDigitalBook,
   updateScanPage,
@@ -91,11 +92,14 @@ export function BookReaderOverlay({
   const [editingLabelPageId, setEditingLabelPageId] = useState<string | null>(null);
   const [editingLabelValue, setEditingLabelValue] = useState<string>('');
   const addPagesInputRef = useRef<HTMLInputElement | null>(null);
+  const createdUrlsRef = useRef<Set<string>>(new Set());
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // PDF state
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfFileName, setPdfFileName] = useState<string>(book.fileName || `${book.title}.pdf`);
   const [pdfPageInput, setPdfPageInput] = useState<string>(String(Math.max(1, book.lastPage || 1)));
+  const [pdfTargetPage, setPdfTargetPage] = useState<number>(Math.max(1, book.lastPage || 1));
   const [pdfNavSeq, setPdfNavSeq] = useState<number>(0);
 
   // Bookmarks state
@@ -118,6 +122,8 @@ export function BookReaderOverlay({
   const [activeNoteId, setActiveNoteId] = useState<string>(
     () => subjectNotes[0]?.id ?? '__new__',
   );
+  const activeNoteIdRef = useRef<string>(activeNoteId);
+  activeNoteIdRef.current = activeNoteId;
   const [noteTitle, setNoteTitle] = useState<string>(
     () => subjectNotes[0]?.title ?? `${book.subject} — ${book.title}`,
   );
@@ -125,10 +131,46 @@ export function BookReaderOverlay({
     () => subjectNotes[0]?.content ?? '',
   );
   const [noteSavedAt, setNoteSavedAt] = useState<string | null>(null);
+  const noteDirtyRef = useRef<boolean>(false);
+
+  const registerObjectUrl = (blob: Blob): string => {
+    const url = URL.createObjectURL(blob);
+    createdUrlsRef.current.add(url);
+    return url;
+  };
+
+  const revokeAllObjectUrls = () => {
+    createdUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    createdUrlsRef.current.clear();
+  };
+
+  // Reset reader state when switching to a different book
+  useEffect(() => {
+    const initialPage = Math.max(1, book.lastPage || 1);
+    setCurrentPage(initialPage);
+    setPdfPageInput(String(initialPage));
+    setPdfTargetPage(initialPage);
+    setPdfNavSeq(0);
+    setBookmarks(book.bookmarks || []);
+    setActionError(null);
+    const firstNote = subjectNotes[0];
+    const nextNoteId = firstNote?.id ?? '__new__';
+    setActiveNoteId(nextNoteId);
+    activeNoteIdRef.current = nextNoteId;
+    setNoteTitle(firstNote?.title ?? `${book.subject} — ${book.title}`);
+    setNoteContent(firstNote?.content ?? '');
+    setNoteSavedAt(null);
+    noteDirtyRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book.id]);
 
   // Sync note editor when switching selected note
   const handleSelectSplitNote = (id: string) => {
+    if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
+      persistSplitNote(noteTitle, noteContent);
+    }
     setActiveNoteId(id);
+    activeNoteIdRef.current = id;
     if (id === '__new__') {
       setNoteTitle(`${book.subject} — ${book.title}`);
       setNoteContent('');
@@ -139,13 +181,17 @@ export function BookReaderOverlay({
         setNoteContent(found.content);
       }
     }
+    noteDirtyRef.current = false;
     setNoteSavedAt(null);
   };
 
   // Load book binary assets from IndexedDB
   useEffect(() => {
     let cancelled = false;
-    const createdUrls: string[] = [];
+    revokeAllObjectUrls();
+    setPdfUrl(null);
+    setPageUrls({});
+    setPages([]);
 
     const load = async () => {
       setLoading(true);
@@ -169,8 +215,7 @@ export function BookReaderOverlay({
               ),
             );
           } else {
-            const url = URL.createObjectURL(pdfRec.blob);
-            createdUrls.push(url);
+            const url = registerObjectUrl(pdfRec.blob);
             setPdfUrl(url);
             setPdfFileName(pdfRec.fileName || `${book.title}.pdf`);
           }
@@ -179,9 +224,7 @@ export function BookReaderOverlay({
           if (cancelled) return;
           const urlMap: Record<string, string> = {};
           loadedPages.forEach((p) => {
-            const u = URL.createObjectURL(p.blob);
-            createdUrls.push(u);
-            urlMap[p.id] = u;
+            urlMap[p.id] = registerObjectUrl(p.blob);
           });
           setPages(loadedPages);
           setPageUrls(urlMap);
@@ -206,7 +249,7 @@ export function BookReaderOverlay({
 
     return () => {
       cancelled = true;
-      createdUrls.forEach((u) => URL.revokeObjectURL(u));
+      revokeAllObjectUrls();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id, book.format]);
@@ -214,6 +257,7 @@ export function BookReaderOverlay({
   // Persist lastPage whenever currentPage changes
   useEffect(() => {
     if (loading) return;
+    if (currentPage === book.lastPage) return;
     const timer = window.setTimeout(() => {
       void updateDigitalBook(book.id, { lastPage: currentPage })
         .then((updated) => onBookUpdated(updated))
@@ -222,6 +266,13 @@ export function BookReaderOverlay({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage, book.id, loading]);
+
+  const handleCloseReader = () => {
+    if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
+      persistSplitNote(noteTitle, noteContent);
+    }
+    onClose();
+  };
 
   // Keyboard shortcuts (ArrowLeft / ArrowRight / Escape / +/-)
   useEffect(() => {
@@ -236,7 +287,7 @@ export function BookReaderOverlay({
 
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        handleCloseReader();
         return;
       }
       if (isTyping || book.format !== 'scan-pack' || pages.length === 0) return;
@@ -256,7 +307,8 @@ export function BookReaderOverlay({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [book.format, pages.length, spreadMode, onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book.format, pages.length, spreadMode, noteTitle, noteContent]);
 
   const visiblePages = useMemo(() => {
     if (book.format !== 'scan-pack' || pages.length === 0) return [];
@@ -299,24 +351,31 @@ export function BookReaderOverlay({
   const handleAppendScanPages = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
-    const imageFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const imageFiles = Array.from(fileList).filter(isSupportedImageFile);
     e.target.value = '';
     if (imageFiles.length === 0) return;
 
     setAddingPages(true);
+    setActionError(null);
     try {
       const prevCount = pages.length;
       const result = await appendPagesToScanBook(book.id, imageFiles);
       const nextUrlMap: Record<string, string> = { ...pageUrls };
       result.pages.forEach((p) => {
         if (!nextUrlMap[p.id]) {
-          nextUrlMap[p.id] = URL.createObjectURL(p.blob);
+          nextUrlMap[p.id] = registerObjectUrl(p.blob);
         }
       });
       setPageUrls(nextUrlMap);
       setPages(result.pages);
       onBookUpdated(result.book);
       setCurrentPage(Math.min(result.pages.length, prevCount + 1));
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się dodać skanów.', 'Could not append scans.'),
+      );
     } finally {
       setAddingPages(false);
     }
@@ -328,35 +387,60 @@ export function BookReaderOverlay({
     const nextOrder = [...pages];
     const [moved] = nextOrder.splice(pageIndex, 1);
     nextOrder.splice(targetIdx, 0, moved);
-    const reordered = await reorderScanPages(
-      book.id,
-      nextOrder.map((p) => p.id),
-    );
-    setPages(reordered);
-    setCurrentPage(targetIdx + 1);
+    setActionError(null);
+    try {
+      const result = await reorderScanPages(
+        book.id,
+        nextOrder.map((p) => p.id),
+      );
+      setPages(result.pages);
+      if (result.book) onBookUpdated(result.book);
+      setCurrentPage(targetIdx + 1);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się zmienić kolejności stron.', 'Could not reorder pages.'),
+      );
+    }
   };
 
   const handleDeletePage = async (pageId: string) => {
-    const result = await deleteScanPage(book.id, pageId);
-    if (pageUrls[pageId]) {
-      URL.revokeObjectURL(pageUrls[pageId]);
+    setActionError(null);
+    try {
+      const result = await deleteScanPage(book.id, pageId);
+      const oldUrl = pageUrls[pageId];
+      if (oldUrl) {
+        URL.revokeObjectURL(oldUrl);
+        createdUrlsRef.current.delete(oldUrl);
+      }
+      setPageUrls((prev) => {
+        const next = { ...prev };
+        delete next[pageId];
+        return next;
+      });
+      setPages(result.pages);
+      onBookUpdated(result.book);
+      setCurrentPage((prev) => Math.max(1, Math.min(prev, Math.max(1, result.pages.length))));
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się usunąć strony.', 'Could not delete page.'),
+      );
     }
-    setPageUrls((prev) => {
-      const next = { ...prev };
-      delete next[pageId];
-      return next;
-    });
-    setPages(result.pages);
-    onBookUpdated(result.book);
-    setCurrentPage((prev) => Math.max(1, Math.min(prev, Math.max(1, result.pages.length))));
   };
 
   const handleSavePageLabel = async (pageId: string) => {
     const clean = editingLabelValue.trim();
     setEditingLabelPageId(null);
     if (!clean) return;
-    const updated = await updateScanPage(pageId, { label: clean });
-    setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    try {
+      const updated = await updateScanPage(pageId, { label: clean });
+      setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    } catch {
+      // Ignore transient IDB errors
+    }
   };
 
   const handleAddBookmark = async (e: FormEvent) => {
@@ -375,15 +459,23 @@ export function BookReaderOverlay({
     const next = [...bookmarks, entry].sort((a, b) => a.page - b.page);
     setBookmarks(next);
     setNewBookmarkLabel('');
-    const updated = await updateDigitalBook(book.id, { bookmarks: next });
-    onBookUpdated(updated);
+    try {
+      const updated = await updateDigitalBook(book.id, { bookmarks: next });
+      onBookUpdated(updated);
+    } catch {
+      // Ignore transient IDB errors
+    }
   };
 
   const handleDeleteBookmark = async (bmId: string) => {
     const next = bookmarks.filter((b) => b.id !== bmId);
     setBookmarks(next);
-    const updated = await updateDigitalBook(book.id, { bookmarks: next });
-    onBookUpdated(updated);
+    try {
+      const updated = await updateDigitalBook(book.id, { bookmarks: next });
+      onBookUpdated(updated);
+    } catch {
+      // Ignore transient IDB errors
+    }
   };
 
   const handleJumpToPage = (pageNum: number) => {
@@ -393,6 +485,7 @@ export function BookReaderOverlay({
     } else {
       setCurrentPage(safe);
       setPdfPageInput(String(safe));
+      setPdfTargetPage(safe);
       setPdfNavSeq((s) => s + 1);
     }
   };
@@ -400,9 +493,10 @@ export function BookReaderOverlay({
   const persistSplitNote = (nextTitle = noteTitle, nextContent = noteContent) => {
     const cleanTitle = nextTitle.trim() || `${book.subject} — ${book.title}`;
     const nowIso = new Date().toISOString();
-    let targetId = activeNoteId;
+    let targetId = activeNoteIdRef.current;
     if (targetId === '__new__') {
-      targetId = `note-book-${Date.now()}`;
+      targetId = `note-book-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      activeNoteIdRef.current = targetId;
       setActiveNoteId(targetId);
     }
     const existing = notes.find((n) => n.id === targetId);
@@ -426,6 +520,7 @@ export function BookReaderOverlay({
       ? notes.map((n) => (n.id === targetId ? record : n))
       : [record, ...notes];
     onSaveNotes(updatedNotes);
+    noteDirtyRef.current = false;
     const dt = new Date();
     setNoteSavedAt(
       `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`,
@@ -436,13 +531,48 @@ export function BookReaderOverlay({
     const prefix = noteContent.trim().length > 0 ? `${noteContent.trimEnd()}\n` : '';
     const next = `${prefix}${snippet}`;
     setNoteContent(next);
+    noteDirtyRef.current = true;
     persistSplitNote(noteTitle, next);
+  };
+
+  const toggleFilmstrip = () => {
+    setFilmstripOpen((prev) => {
+      const next = !prev;
+      if (next && window.innerWidth < 768) {
+        setBookmarksOpen(false);
+        setSplitNotesOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleBookmarks = () => {
+    setBookmarksOpen((prev) => {
+      const next = !prev;
+      if (next && window.innerWidth < 768) {
+        setFilmstripOpen(false);
+        setSplitNotesOpen(false);
+      }
+      return next;
+    });
+  };
+
+  const toggleSplitNotes = () => {
+    setSplitNotesOpen((prev) => {
+      const next = !prev;
+      if (next && window.innerWidth < 768) {
+        setFilmstripOpen(false);
+        setBookmarksOpen(false);
+      }
+      return next;
+    });
   };
 
   const pageStep = spreadMode ? 2 : 1;
 
   return (
     <div
+      data-no-swipe="true"
       className="fixed inset-0 z-[55] flex flex-col bg-slate-100 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
       role="dialog"
       aria-modal="true"
@@ -464,7 +594,7 @@ export function BookReaderOverlay({
         <div className="flex items-center gap-2.5 min-w-0 max-w-full sm:max-w-[40%]">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseReader}
             aria-label={tr(lang, 'Zamknij czytnik', 'Close reader')}
             className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0 transition-colors"
           >
@@ -598,7 +728,7 @@ export function BookReaderOverlay({
               {/* Pages Filmstrip Toggle */}
               <button
                 type="button"
-                onClick={() => setFilmstripOpen((v) => !v)}
+                onClick={toggleFilmstrip}
                 className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                   filmstripOpen
                     ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
@@ -657,7 +787,7 @@ export function BookReaderOverlay({
           {/* Bookmarks Toggle */}
           <button
             type="button"
-            onClick={() => setBookmarksOpen((v) => !v)}
+            onClick={toggleBookmarks}
             className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
               bookmarksOpen
                 ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
@@ -676,7 +806,7 @@ export function BookReaderOverlay({
           {/* Side-by-Side Split Notes Toggle */}
           <button
             type="button"
-            onClick={() => setSplitNotesOpen((v) => !v)}
+            onClick={toggleSplitNotes}
             className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
               splitNotesOpen
                 ? 'bg-sky-600 text-white hover:bg-sky-700'
@@ -689,11 +819,24 @@ export function BookReaderOverlay({
         </div>
       </header>
 
+      {actionError && (
+        <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-900/60 flex items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 shrink-0">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-semibold hover:underline"
+          >
+            {tr(lang, 'Zamknij', 'Dismiss')}
+          </button>
+        </div>
+      )}
+
       {/* Main Workspace: Optional Left Rail + Reader Canvas + Optional Right Split Notes */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
         {/* Left Rail: Filmstrip / Page Manager (Scan Packs) */}
         {book.format === 'scan-pack' && filmstripOpen && (
-          <aside className="w-60 sm:w-64 shrink-0 bg-white dark:bg-zinc-900 border-r border-slate-200 dark:border-zinc-800 flex flex-col overflow-hidden">
+          <aside className="absolute inset-y-0 left-0 z-20 md:static w-64 max-w-[85vw] shrink-0 bg-white dark:bg-zinc-900 border-r border-slate-200 dark:border-zinc-800 shadow-xl md:shadow-none flex flex-col overflow-hidden">
             <div className="px-3 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
                 {tr(lang, 'Strony skanów', 'Scanned Pages')} ({pages.length})
@@ -828,7 +971,7 @@ export function BookReaderOverlay({
 
         {/* Left/Overlay Rail: Bookmarks Panel */}
         {bookmarksOpen && (
-          <aside className="w-64 shrink-0 bg-white dark:bg-zinc-900 border-r border-slate-200 dark:border-zinc-800 flex flex-col overflow-hidden">
+          <aside className="absolute inset-y-0 left-0 z-20 md:static w-64 max-w-[85vw] shrink-0 bg-white dark:bg-zinc-900 border-r border-slate-200 dark:border-zinc-800 shadow-xl md:shadow-none flex flex-col overflow-hidden">
             <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
                 {tr(lang, 'Zakładki i rozdziały', 'Bookmarks & Chapters')}
@@ -930,12 +1073,19 @@ export function BookReaderOverlay({
           ) : book.format === 'pdf' ? (
             <div className="flex-1 min-h-0 flex flex-col">
               {pdfUrl ? (
-                <iframe
-                  key={`${book.id}-${pdfNavSeq}-${currentPage}`}
-                  src={`${pdfUrl}#page=${currentPage}`}
-                  title={book.title}
-                  className="flex-1 w-full h-full border-0 bg-white"
-                />
+                <object
+                  key={`${book.id}-${pdfNavSeq}`}
+                  data={`${pdfUrl}#page=${pdfTargetPage}`}
+                  type="application/pdf"
+                  aria-label={book.title}
+                  className="flex-1 w-full h-full bg-white"
+                >
+                  <iframe
+                    src={`${pdfUrl}#page=${pdfTargetPage}`}
+                    title={book.title}
+                    className="w-full h-full border-0 bg-white"
+                  />
+                </object>
               ) : null}
               <div className="px-4 py-2 bg-white dark:bg-zinc-900 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
                 <span>
@@ -976,35 +1126,63 @@ export function BookReaderOverlay({
                   </div>
                 ) : (
                   <div
-                    className={`flex items-start justify-center gap-4 transition-transform ${
+                    className={`flex items-start justify-center gap-4 ${
                       visiblePages.length === 2 ? 'flex-row' : 'flex-col'
                     }`}
                   >
                     {visiblePages.map((page) => {
                       const url = pageUrls[page.id];
                       const isRotatedSideways = page.rotation === 90 || page.rotation === 270;
+                      const natW = Math.max(1, page.width || 1200);
+                      const natH = Math.max(1, page.height || 1600);
                       const baseWidth = visiblePages.length === 2 ? 540 : 840;
-                      const computedWidth = Math.round((baseWidth * zoomPct) / 100);
+                      const targetDisplayW = Math.round((baseWidth * zoomPct) / 100);
+                      // Compute exact pre-rotation image dimensions so rotated bounding box never clips
+                      const imgW = isRotatedSideways
+                        ? Math.round((targetDisplayW * natW) / natH)
+                        : targetDisplayW;
+                      const imgH = Math.round((imgW * natH) / natW);
+                      const boxW = isRotatedSideways ? imgH : imgW;
+                      const boxH = isRotatedSideways ? imgW : imgH;
                       return (
                         <figure
                           key={page.id}
-                          className="flex flex-col items-center shrink-0"
+                          className="flex flex-col items-center shrink-0 max-w-full"
                         >
-                          <div className="rounded-lg overflow-hidden bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-md">
+                          <div
+                            className="relative rounded-lg overflow-hidden bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-md"
+                            style={
+                              isRotatedSideways
+                                ? { width: `${boxW}px`, height: `${boxH}px` }
+                                : { width: `${boxW}px`, maxWidth: zoomPct <= 100 ? '100%' : 'none' }
+                            }
+                          >
                             {url && (
                               <img
                                 src={url}
                                 alt={page.label}
-                                style={{
-                                  width: `${computedWidth}px`,
-                                  maxWidth: zoomPct <= 100 ? '100%' : 'none',
-                                  filter: scanFilterStyle,
-                                  transform: page.rotation
-                                    ? `rotate(${page.rotation}deg)`
-                                    : undefined,
-                                  margin: isRotatedSideways ? '48px 0' : undefined,
-                                }}
-                                className="block h-auto select-none"
+                                style={
+                                  isRotatedSideways
+                                    ? {
+                                        position: 'absolute',
+                                        top: '50%',
+                                        left: '50%',
+                                        width: `${imgW}px`,
+                                        height: `${imgH}px`,
+                                        maxWidth: 'none',
+                                        filter: scanFilterStyle,
+                                        transform: `translate(-50%, -50%) rotate(${page.rotation}deg)`,
+                                      }
+                                    : {
+                                        width: '100%',
+                                        height: 'auto',
+                                        filter: scanFilterStyle,
+                                        transform: page.rotation
+                                          ? `rotate(${page.rotation}deg)`
+                                          : undefined,
+                                      }
+                                }
+                                className="block select-none"
                               />
                             )}
                           </div>
@@ -1125,9 +1303,14 @@ export function BookReaderOverlay({
               <input
                 type="text"
                 value={noteTitle}
-                onChange={(e) => setNoteTitle(e.target.value)}
+                onChange={(e) => {
+                  setNoteTitle(e.target.value);
+                  noteDirtyRef.current = true;
+                }}
                 onBlur={() => {
-                  if (noteContent.trim()) persistSplitNote();
+                  if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
+                    persistSplitNote();
+                  }
                 }}
                 placeholder={tr(lang, 'Tytuł notatki...', 'Note title...')}
                 className="w-full px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-sky-500"
@@ -1172,9 +1355,14 @@ export function BookReaderOverlay({
 
             <textarea
               value={noteContent}
-              onChange={(e) => setNoteContent(e.target.value)}
+              onChange={(e) => {
+                setNoteContent(e.target.value);
+                noteDirtyRef.current = true;
+              }}
               onBlur={() => {
-                if (noteContent.trim()) persistSplitNote();
+                if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
+                  persistSplitNote();
+                }
               }}
               placeholder={tr(
                 lang,

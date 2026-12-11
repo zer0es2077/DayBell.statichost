@@ -38,6 +38,8 @@ import {
   deleteDigitalBook,
   formatBytes,
   getBookVaultStats,
+  isSupportedImageFile,
+  isSupportedPdfFile,
   listDigitalBooks,
   updateDigitalBook,
   type BookVaultStorageStats,
@@ -58,6 +60,7 @@ interface StudyBooksTabProps {
   notes: SubjectNote[];
   liveClassTimer?: LiveClassTimerState;
   initialSubjectFilter?: string | null;
+  onConsumeInitialSubject?: () => void;
   onSaveNotes: (notes: SubjectNote[]) => void;
 }
 
@@ -129,6 +132,7 @@ export function StudyBooksTab({
   notes,
   liveClassTimer,
   initialSubjectFilter = null,
+  onConsumeInitialSubject,
   onSaveNotes,
 }: StudyBooksTabProps) {
   const [books, setBooks] = useState<DigitalBookRecord[]>([]);
@@ -174,6 +178,8 @@ export function StudyBooksTab({
   const appendInputRef = useRef<HTMLInputElement | null>(null);
   const pdfQuickInputRef = useRef<HTMLInputElement | null>(null);
   const scanQuickInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef<number>(0);
+  const coverCacheRef = useRef<Map<string, { blob: Blob; url: string }>>(new Map());
 
   // Two-step delete confirmation
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -206,22 +212,52 @@ export function StudyBooksTab({
     if (initialSubjectFilter) {
       setSubjectFilter(initialSubjectFilter);
       setTodayOnly(false);
+      onConsumeInitialSubject?.();
     }
-  }, [initialSubjectFilter]);
+  }, [initialSubjectFilter, onConsumeInitialSubject]);
 
-  // Manage cover object URLs cleanly without memory leaks
+  // Cache cover object URLs by book id + Blob reference so page-turn saves never flicker or leak
   useEffect(() => {
-    const urls: Record<string, string> = {};
+    const cache = coverCacheRef.current;
+    const activeIds = new Set(books.map((b) => b.id));
+    for (const [id, entry] of cache.entries()) {
+      if (!activeIds.has(id)) {
+        URL.revokeObjectURL(entry.url);
+        cache.delete(id);
+      }
+    }
+    const nextUrls: Record<string, string> = {};
     books.forEach((b) => {
-      if (b.coverBlob) {
-        urls[b.id] = URL.createObjectURL(b.coverBlob);
+      if (!b.coverBlob) {
+        const prev = cache.get(b.id);
+        if (prev) {
+          URL.revokeObjectURL(prev.url);
+          cache.delete(b.id);
+        }
+        return;
+      }
+      const existing = cache.get(b.id);
+      if (existing && existing.blob === b.coverBlob) {
+        nextUrls[b.id] = existing.url;
+      } else {
+        if (existing) URL.revokeObjectURL(existing.url);
+        const url = URL.createObjectURL(b.coverBlob);
+        cache.set(b.id, { blob: b.coverBlob, url });
+        nextUrls[b.id] = url;
       }
     });
-    setCoverUrls(urls);
-    return () => {
-      Object.values(urls).forEach((u) => URL.revokeObjectURL(u));
-    };
+    setCoverUrls(nextUrls);
   }, [books]);
+
+  useEffect(() => {
+    const cache = coverCacheRef.current;
+    return () => {
+      for (const entry of cache.values()) {
+        URL.revokeObjectURL(entry.url);
+      }
+      cache.clear();
+    };
+  }, []);
 
   const todaySubjects = useMemo(() => {
     const sched = getDaySchedule(todayYmd, timetable, exemptions);
@@ -235,6 +271,9 @@ export function StudyBooksTab({
   const allSubjects = useMemo(() => {
     const set = new Set<string>(subjects);
     books.forEach((b) => b.subject.trim() && set.add(b.subject.trim()));
+    if (liveClassTimer?.currentLesson?.subject?.trim()) {
+      set.add(liveClassTimer.currentLesson.subject.trim());
+    }
     if (set.size === 0) {
       [
         'Matematyka',
@@ -248,7 +287,7 @@ export function StudyBooksTab({
       ].forEach((s) => set.add(s));
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
-  }, [subjects, books]);
+  }, [subjects, books, liveClassTimer?.currentLesson?.subject]);
 
   const todayBooksCount = useMemo(() => {
     if (todaySubjects.length === 0) return 0;
@@ -294,10 +333,8 @@ export function StudyBooksTab({
   );
 
   const openComposerWithFiles = (files: File[], preferredMode?: 'pdf' | 'scan-pack') => {
-    const pdfFile = files.find(
-      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
-    );
-    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    const pdfFile = files.find(isSupportedPdfFile);
+    const imageFiles = files.filter(isSupportedImageFile);
 
     const mode: 'pdf' | 'scan-pack' =
       preferredMode || (pdfFile ? 'pdf' : 'scan-pack');
@@ -311,12 +348,17 @@ export function StudyBooksTab({
         ? first.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()
         : '',
     );
-    setFormSubject(
+    const desiredSubject =
       subjectFilter !== 'ALL'
         ? subjectFilter
-        : liveClassTimer?.currentLesson?.subject || allSubjects[0] || 'Matematyka',
-    );
-    setFormCustomSubject('');
+        : liveClassTimer?.currentLesson?.subject || allSubjects[0] || 'Matematyka';
+    if (allSubjects.includes(desiredSubject)) {
+      setFormSubject(desiredSubject);
+      setFormCustomSubject('');
+    } else {
+      setFormSubject('__custom__');
+      setFormCustomSubject(desiredSubject);
+    }
     setFormCategory(mode === 'pdf' ? 'textbook' : 'scans');
     setFormAuthor('');
     setFormReplacesPaper(true);
@@ -324,8 +366,23 @@ export function StudyBooksTab({
     setComposerOpen(true);
   };
 
+  const handleShelfDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragActive(true);
+  };
+
+  const handleShelfDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragActive(false);
+    }
+  };
+
   const handleShelfDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDragActive(false);
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length === 0) return;
@@ -338,9 +395,7 @@ export function StudyBooksTab({
     if (files.length === 0) return;
 
     if (composerMode === 'pdf') {
-      const pdf = files.find(
-        (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
-      );
+      const pdf = files.find(isSupportedPdfFile);
       if (!pdf) {
         setFormError(tr(lang, 'Wybierz plik PDF.', 'Please select a PDF file.'));
         return;
@@ -350,7 +405,7 @@ export function StudyBooksTab({
         setFormTitle(pdf.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim());
       }
     } else {
-      const imgs = files.filter((f) => f.type.startsWith('image/'));
+      const imgs = files.filter(isSupportedImageFile);
       if (imgs.length === 0) {
         setFormError(tr(lang, 'Wybierz pliki graficzne (JPG, PNG, WebP).', 'Select image files (JPG, PNG, WebP).'));
         return;
@@ -428,15 +483,23 @@ export function StudyBooksTab({
   };
 
   const handleTogglePin = async (book: DigitalBookRecord) => {
-    const updated = await updateDigitalBook(book.id, { pinned: !book.pinned });
-    setBooks((prev) =>
-      prev
-        .map((b) => (b.id === updated.id ? updated : b))
-        .sort((a, b) => {
-          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-          return (b.lastOpenedAt || b.updatedAt).localeCompare(a.lastOpenedAt || a.updatedAt);
-        }),
-    );
+    try {
+      const updated = await updateDigitalBook(book.id, { pinned: !book.pinned });
+      setBooks((prev) =>
+        prev
+          .map((b) => (b.id === updated.id ? updated : b))
+          .sort((a, b) => {
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            return (b.lastOpenedAt || b.updatedAt).localeCompare(a.lastOpenedAt || a.updatedAt);
+          }),
+      );
+    } catch (err) {
+      setVaultError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się przypiąć książki.', 'Could not update pin.'),
+      );
+    }
   };
 
   const handleOpenEdit = (book: DigitalBookRecord) => {
@@ -451,23 +514,39 @@ export function StudyBooksTab({
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingBook) return;
-    const updated = await updateDigitalBook(editingBook.id, {
-      title: editTitle.trim() || editingBook.title,
-      subject: editSubject.trim() || editingBook.subject,
-      category: editCategory,
-      authorOrPublisher: editAuthor.trim(),
-      replacesPaperBook: editReplacesPaper,
-    });
-    handleBookUpdated(updated);
-    setEditingBook(null);
+    try {
+      const updated = await updateDigitalBook(editingBook.id, {
+        title: editTitle.trim() || editingBook.title,
+        subject: editSubject.trim() || editingBook.subject,
+        category: editCategory,
+        authorOrPublisher: editAuthor.trim(),
+        replacesPaperBook: editReplacesPaper,
+      });
+      handleBookUpdated(updated);
+      setEditingBook(null);
+    } catch (err) {
+      setVaultError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się zapisać zmian.', 'Could not save book changes.'),
+      );
+    }
   };
 
   const handleDeleteBook = async (bookId: string) => {
-    await deleteDigitalBook(bookId);
-    const next = books.filter((b) => b.id !== bookId);
-    setBooks(next);
-    setStats(await getBookVaultStats(next));
-    setConfirmDeleteId(null);
+    try {
+      await deleteDigitalBook(bookId);
+      const next = books.filter((b) => b.id !== bookId);
+      setBooks(next);
+      setStats(await getBookVaultStats(next));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setVaultError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się usunąć pozycji.', 'Could not delete item.'),
+      );
+    }
   };
 
   const handleTriggerAppendScans = (bookId: string) => {
@@ -476,17 +555,22 @@ export function StudyBooksTab({
   };
 
   const handleAppendScansSelected = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).filter((f) =>
-      f.type.startsWith('image/'),
-    );
+    const files = Array.from(e.target.files || []).filter(isSupportedImageFile);
     e.target.value = '';
     if (!appendTargetBookId || files.length === 0) return;
     const targetId = appendTargetBookId;
     setAppendTargetBookId(null);
     setAppendingBookId(targetId);
+    setVaultError(null);
     try {
       const res = await appendPagesToScanBook(targetId, files);
       handleBookUpdated(res.book);
+    } catch (err) {
+      setVaultError(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Nie udało się dodać skanów.', 'Could not append scanned pages.'),
+      );
     } finally {
       setAppendingBookId(null);
     }
@@ -495,11 +579,11 @@ export function StudyBooksTab({
   return (
     <div
       className="space-y-5"
+      onDragEnter={handleShelfDragEnter}
       onDragOver={(e) => {
         e.preventDefault();
-        setDragActive(true);
       }}
-      onDragLeave={() => setDragActive(false)}
+      onDragLeave={handleShelfDragLeave}
       onDrop={handleShelfDrop}
     >
       {/* Hidden quick pickers */}
@@ -939,6 +1023,7 @@ export function StudyBooksTab({
       {/* Add Book / Scans Modal */}
       {composerOpen && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"
@@ -1170,6 +1255,7 @@ export function StudyBooksTab({
       {/* Edit Metadata Modal */}
       {editingBook && (
         <div
+          data-no-swipe="true"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"

@@ -100,9 +100,15 @@ export function getDaySchedule(
   }
 
   const targetDow = dow as DayOfWeek;
+  const exactDateLessons = timetable.filter((l) => l.date === date);
+  const candidateLessons =
+    exactDateLessons.length > 0
+      ? exactDateLessons
+      : timetable.filter((l) => l.dayOfWeek === targetDow);
+
   const seenSlots = new Set<string>();
-  const dayLessons = timetable
-    .filter((l) => l.dayOfWeek === targetDow)
+  const dayLessons = candidateLessons
+    .slice()
     .sort((a, b) => a.lessonNumber - b.lessonNumber || a.startTime.localeCompare(b.startTime))
     .filter((l) => {
       const slotKey = `${l.lessonNumber}|${l.startTime}|${l.subject.trim().toLowerCase()}`;

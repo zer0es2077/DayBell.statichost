@@ -3171,6 +3171,20 @@ export default function App() {
 
   const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) return;
+    if (
+      activeLessonNoteSlot ||
+      arcadeOpen ||
+      studyDecoyOpen ||
+      alertsOpen ||
+      messagesSheetOpen ||
+      quickActionSheetOpen ||
+      quickAddSheetOpen ||
+      importModalOpen ||
+      pendingLibrusReview
+    ) {
+      touchStartRef.current = null;
+      return;
+    }
     const target = e.target as HTMLElement | null;
     const ignore = Boolean(
       target?.closest('input, textarea, select, [data-no-swipe="true"]'),
@@ -3871,7 +3885,7 @@ export default function App() {
       </header>
 
       {/* Mobile Slim Top Header (48px) */}
-      <header className="flex lg:hidden h-12 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-4 items-center justify-between gap-3 z-30">
+      <header className="flex lg:hidden h-12 shrink-0 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-3 items-center justify-between gap-2 z-30">
         <button
           type="button"
           onClick={handleBrandTap}
@@ -3890,7 +3904,7 @@ export default function App() {
                 ? tr(lang, 'Przełącz na jasny motyw', 'Switch to light theme')
                 : tr(lang, 'Przełącz na ciemny motyw', 'Switch to dark theme')
             }
-            className="h-11 w-11 inline-flex items-center justify-center rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+            className="h-10 w-10 inline-flex items-center justify-center rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -3899,7 +3913,7 @@ export default function App() {
             type="button"
             onClick={() => setMessagesSheetOpen(true)}
             aria-label={tr(lang, 'Otwórz wiadomości i ogłoszenia', 'Open messages and notices')}
-            className="h-11 min-w-[44px] px-2 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+            className="h-10 min-w-[40px] px-1.5 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             <Mail className="h-4 w-4" />
             {unreadMessagesCount > 0 && (
@@ -3913,7 +3927,7 @@ export default function App() {
             type="button"
             onClick={() => setAlertsOpen(true)}
             aria-label={tr(lang, 'Otwórz centrum alertów', 'Open alert center')}
-            className="h-11 min-w-[44px] px-2 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
+            className="h-10 min-w-[40px] px-1.5 inline-flex items-center justify-center gap-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900 transition-colors"
           >
             <Bell className="h-4 w-4" />
             {unreadAlertsCount > 0 && (
@@ -3928,7 +3942,7 @@ export default function App() {
             onClick={() => setActivePage(5)}
             aria-label={tr(lang, 'Ustawienia', 'Settings')}
             aria-pressed={activePage === 5}
-            className={`h-11 w-11 inline-flex items-center justify-center rounded-xl transition-colors ${
+            className={`h-10 w-10 inline-flex items-center justify-center rounded-xl transition-colors ${
               activePage === 5
                 ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
                 : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-900'
@@ -4189,6 +4203,7 @@ export default function App() {
                   notes={workspace?.subjectNotes ?? []}
                   liveClassTimer={liveClassTimer}
                   initialSubjectFilter={booksInitialSubject}
+                  onConsumeInitialSubject={() => setBooksInitialSubject(null)}
                   onSaveNotes={handleSaveSubjectNotes}
                 />
               </div>
