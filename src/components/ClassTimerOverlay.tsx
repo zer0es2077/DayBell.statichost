@@ -248,7 +248,7 @@ export function ClassTimerOverlay({
                 className="min-h-[36px] px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <PenLine className="w-3.5 h-3.5" />
-                <span>{tr(lang, 'Notatka', 'Notes')}</span>
+                <span>{tr(lang, 'Nowa notatka', 'Make Note')}</span>
               </button>
             )}
 

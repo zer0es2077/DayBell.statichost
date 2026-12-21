@@ -3,7 +3,7 @@ import { Bell, Clock, FileText, MapPin } from 'lucide-react';
 import type { AppLanguage, LessonSlot, ScheduleExemption, SubjectNote } from '../types';
 import { tr } from '../utils/i18n';
 import { getDaySchedule } from '../utils/smartEngine';
-import { findNoteForLesson } from './LessonNoteDrawer';
+import { findNotesForLesson } from './LessonNoteDrawer';
 
 interface LiveBellBarProps {
   lang: AppLanguage;
@@ -47,9 +47,11 @@ export function LiveBellBar({
 
   const activeLessons = useMemo(() => {
     const res = getDaySchedule(todayYmd, timetable, exemptions);
-    return [...res.activeLessons].sort(
-      (a, b) => toSecondsOfDay(a.startTime) - toSecondsOfDay(b.startTime),
-    );
+    return res.activeLessons
+      .map((lesson) => ({ ...lesson, date: todayYmd }))
+      .sort(
+        (a, b) => toSecondsOfDay(a.startTime) - toSecondsOfDay(b.startTime),
+      );
   }, [todayYmd, timetable, exemptions]);
 
   useEffect(() => {
@@ -75,7 +77,7 @@ export function LiveBellBar({
   if (nowSec < firstStart) {
     const first = activeLessons[0];
     const remaining = firstStart - nowSec;
-    const hasNote = Boolean(findNoteForLesson(subjectNotes, first));
+    const noteCount = findNotesForLesson(subjectNotes, first).length;
     return (
       <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -101,7 +103,9 @@ export function LiveBellBar({
               className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              {hasNote ? tr(lang, 'Notatka', 'Open Note') : tr(lang, 'Notatka z lekcji', 'Lesson Note')}
+              {noteCount > 0
+                ? tr(lang, `Zrób notatkę (${noteCount})`, `Make Note (${noteCount})`)
+                : tr(lang, 'Zrób notatkę', 'Make Note')}
             </button>
           )}
           <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums font-bold text-sky-700 dark:text-sky-400">
@@ -124,7 +128,7 @@ export function LiveBellBar({
     const endSec = toSecondsOfDay(current.endTime);
     const remaining = endSec - nowSec;
     const progress = Math.min(100, Math.max(0, ((nowSec - startSec) / Math.max(1, endSec - startSec)) * 100));
-    const hasNote = Boolean(findNoteForLesson(subjectNotes, current));
+    const noteCount = findNotesForLesson(subjectNotes, current).length;
 
     return (
       <div className="rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-4 py-3 space-y-2">
@@ -151,7 +155,9 @@ export function LiveBellBar({
                 className="min-h-[34px] px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <FileText className="w-3.5 h-3.5" />
-                {hasNote ? tr(lang, 'Notatka (zapisana)', 'Lesson Note') : tr(lang, 'Notuj lekcję', 'Take Note')}
+                {noteCount > 0
+                  ? tr(lang, `Zrób notatkę (${noteCount})`, `Make Note (${noteCount})`)
+                  : tr(lang, 'Zrób notatkę', 'Make Note')}
               </button>
             )}
             <div className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-zinc-50">
@@ -209,7 +215,7 @@ export function LiveBellBar({
             className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-            {tr(lang, 'Notatka', 'Lesson Note')}
+            {tr(lang, 'Zrób notatkę', 'Make Note')}
           </button>
         )}
         <div className="text-xs font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">

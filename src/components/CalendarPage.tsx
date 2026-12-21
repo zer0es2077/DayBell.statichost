@@ -71,7 +71,7 @@ import {
   normalizePolishText,
 } from '../utils/messageLinker';
 import { CalendarProjectsView } from './CalendarProjectsView';
-import { findNoteForLesson } from './LessonNoteDrawer';
+import { findNotesForLesson } from './LessonNoteDrawer';
 import { MessagesView } from './MessagesView';
 import { PersonalBlocksManager } from './PersonalBlocksManager';
 import { StudyStartAnchorControl } from './StudyStartAnchorControl';
@@ -995,25 +995,27 @@ export function CalendarPage({
                                 ...lesson,
                                 date: selectedWeekdayDateYmd,
                               };
-                              const hasNote = Boolean(findNoteForLesson(subjectNotes, slotWithDate));
+                              const noteCount = findNotesForLesson(subjectNotes, slotWithDate).length;
                               return (
                                 <button
                                   type="button"
                                   onClick={() => onOpenLessonNote(slotWithDate)}
-                                  title={
-                                    hasNote
-                                      ? tr(lang, 'Otwórz notatkę z tej lekcji', 'Open note for this lesson')
-                                      : tr(lang, 'Dodaj notatkę z tej lekcji', 'Add lesson note')
-                                  }
+                                  title={tr(
+                                    lang,
+                                    'Zrób nową notatkę z tej lekcji',
+                                    'Make a new note for this lesson',
+                                  )}
                                   className={`min-h-[36px] px-2.5 inline-flex items-center gap-1 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                                    hasNote
+                                    noteCount > 0
                                       ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60'
                                       : 'text-slate-600 dark:text-zinc-300 bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400'
                                   }`}
                                 >
                                   <PenLine className="h-3.5 w-3.5" />
                                   <span className="hidden sm:inline">
-                                    {hasNote ? tr(lang, 'Notatka', 'Note') : tr(lang, 'Notuj', 'Note')}
+                                    {noteCount > 0
+                                      ? tr(lang, `Nowa notatka (${noteCount})`, `Make Note (${noteCount})`)
+                                      : tr(lang, 'Nowa notatka', 'Make Note')}
                                   </span>
                                 </button>
                               );
@@ -1525,7 +1527,7 @@ export function CalendarPage({
                   <div className="divide-y divide-slate-100 dark:divide-zinc-800">
                     {selectedDaySchedule.activeLessons.map((l) => {
                       const slotWithDate: LessonSlot = { ...l, date: selectedDate };
-                      const hasNote = Boolean(findNoteForLesson(subjectNotes, slotWithDate));
+                      const noteCount = findNotesForLesson(subjectNotes, slotWithDate).length;
                       return (
                         <div key={l.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-slate-800 dark:text-zinc-200 truncate">{l.subject}</span>
@@ -1538,13 +1540,17 @@ export function CalendarPage({
                                 type="button"
                                 onClick={() => onOpenLessonNote(slotWithDate)}
                                 className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
-                                  hasNote
+                                  noteCount > 0
                                     ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
                                     : 'text-slate-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400'
                                 }`}
                               >
                                 <PenLine className="h-3 w-3" />
-                                <span>{tr(lang, 'Notatka', 'Note')}</span>
+                                <span>
+                                  {noteCount > 0
+                                    ? tr(lang, `Nowa notatka (${noteCount})`, `Make Note (${noteCount})`)
+                                    : tr(lang, 'Nowa notatka', 'Make Note')}
+                                </span>
                               </button>
                             )}
                           </div>

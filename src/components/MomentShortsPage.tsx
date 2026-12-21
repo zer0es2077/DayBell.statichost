@@ -83,7 +83,7 @@ import {
   buildMomentShortsStream,
   type MomentShortCard,
 } from '../utils/shortsBuilder';
-import { findNoteForLesson } from './LessonNoteDrawer';
+import { findNotesForLesson } from './LessonNoteDrawer';
 import { LiveBellBar } from './LiveBellBar';
 import { MorningBriefingCard } from './MorningBriefingCard';
 
@@ -600,9 +600,9 @@ export function MomentShortsPage({
       if (!found) return null;
       return { ...found, date: selectedDate };
     })();
-    const existingLessonNote = matchedLesson
-      ? findNoteForLesson(subjectNotes, matchedLesson)
-      : undefined;
+    const lessonNotesCount = matchedLesson
+      ? findNotesForLesson(subjectNotes, matchedLesson).length
+      : 0;
 
     const hasActions =
       Boolean(card.testItem) ||
@@ -621,15 +621,15 @@ export function MomentShortsPage({
             type="button"
             onClick={() => onOpenLessonNote(matchedLesson)}
             className={`inline-flex items-center gap-1.5 px-3 min-h-[36px] text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-              existingLessonNote
+              lessonNotesCount > 0
                 ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/70 hover:bg-blue-100 dark:hover:bg-blue-950/70'
                 : 'text-slate-700 dark:text-zinc-200 bg-slate-100 dark:bg-zinc-800 border-transparent hover:bg-slate-200/80 dark:hover:bg-zinc-700'
             }`}
           >
             <PenLine className="h-3.5 w-3.5" />
-            {existingLessonNote
-              ? tr(lang, 'Otwórz notatkę', 'Open Note')
-              : tr(lang, 'Notatka z lekcji', 'Lesson Note')}
+            {lessonNotesCount > 0
+              ? tr(lang, `Zrób notatkę (${lessonNotesCount})`, `Make Note (${lessonNotesCount})`)
+              : tr(lang, 'Zrób notatkę', 'Make Note')}
           </button>
         )}
 

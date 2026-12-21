@@ -5,8 +5,10 @@ import {
   CheckSquare,
   Clock,
   Eye,
+  FileText,
   Layers,
   PenLine,
+  Plus,
   QrCode,
   Sparkles,
   Square,
@@ -47,21 +49,29 @@ interface LessonNoteDrawerProps {
   onClose: () => void;
 }
 
+export function findNotesForLesson(
+  notes: SubjectNote[],
+  lesson: LessonSlot,
+): SubjectNote[] {
+  const subjLower = lesson.subject.trim().toLowerCase();
+  return notes.filter((n) => {
+    if (n.noteKind !== 'lesson') return false;
+    const sameDate = !lesson.date || !n.lessonDate || n.lessonDate === lesson.date;
+    if (!sameDate) return false;
+    if (n.lessonSlotId && n.lessonSlotId === lesson.id) return true;
+    return (
+      n.lessonDate === lesson.date &&
+      n.subject.trim().toLowerCase() === subjLower &&
+      (n.lessonNumber === undefined || n.lessonNumber === lesson.lessonNumber)
+    );
+  });
+}
+
 export function findNoteForLesson(
   notes: SubjectNote[],
   lesson: LessonSlot,
 ): SubjectNote | undefined {
-  const subjLower = lesson.subject.trim().toLowerCase();
-  return (
-    notes.find((n) => n.lessonSlotId && n.lessonSlotId === lesson.id) ||
-    notes.find(
-      (n) =>
-        n.noteKind === 'lesson' &&
-        n.lessonDate === lesson.date &&
-        n.subject.trim().toLowerCase() === subjLower &&
-        (n.lessonNumber === undefined || n.lessonNumber === lesson.lessonNumber),
-    )
-  );
+  return findNotesForLesson(notes, lesson)[0];
 }
 
 function renderLessonMarkdown(
@@ -149,8 +159,8 @@ export function LessonNoteDrawer({
   onSharePack,
   onClose,
 }: LessonNoteDrawerProps) {
-  const existingNote = useMemo(
-    () => (lesson ? findNoteForLesson(notes, lesson) ?? null : null),
+  const lessonNotes = useMemo(
+    () => (lesson ? findNotesForLesson(notes, lesson) : []),
     [lesson, notes],
   );
 
@@ -165,6 +175,27 @@ export function LessonNoteDrawer({
   const loadedLessonKeyRef = useRef<string | null>(null);
   const dirtyRef = useRef<boolean>(false);
 
+  const isSavedNote = Boolean(noteId && notes.some((n) => n.id === noteId));
+
+  const buildDefaultTitle = (targetLesson: LessonSlot, existingCount: number) => {
+    const base = `${targetLesson.subject} — ${formatShortDate(targetLesson.date, lang)}`;
+    return existingCount > 0 ? `${base} #${existingCount + 1}` : base;
+  };
+
+  const resetToNewNote = (targetLesson: LessonSlot, existingCount: number) => {
+    dirtyRef.current = false;
+    setNoteId(
+      `lnote-${targetLesson.date}-${targetLesson.lessonNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    );
+    setTitle(buildDefaultTitle(targetLesson, existingCount));
+    setContent('');
+    setLinkedTestId('');
+    setPhotoIds([]);
+    setViewMode('edit');
+    setSavedLabel(null);
+    setCardsCreatedCount(null);
+  };
+
   useEffect(() => {
     if (!lesson) {
       loadedLessonKeyRef.current = null;
@@ -172,30 +203,12 @@ export function LessonNoteDrawer({
       return;
     }
     const lessonKey = `${lesson.id}|${lesson.date}`;
-    // Only reset editor state when opening a different lesson (not when saving creates existingNote for the same lesson)
+    // Only initialize a fresh note when opening the drawer or switching to a different lesson
     if (loadedLessonKeyRef.current === lessonKey) return;
     loadedLessonKeyRef.current = lessonKey;
-    dirtyRef.current = false;
-
-    if (existingNote) {
-      setNoteId(existingNote.id);
-      setTitle(existingNote.title);
-      setContent(existingNote.content);
-      setLinkedTestId(existingNote.linkedTestId || '');
-      setPhotoIds(existingNote.photoIds || []);
-    } else {
-      setNoteId(`lnote-${lesson.date}-${lesson.lessonNumber}-${Date.now()}`);
-      setTitle(
-        `${lesson.subject} — ${formatShortDate(lesson.date, lang)}`,
-      );
-      setContent('');
-      setLinkedTestId('');
-      setPhotoIds([]);
-    }
-    setViewMode('edit');
-    setSavedLabel(null);
-    setCardsCreatedCount(null);
-  }, [lesson, existingNote, lang]);
+    resetToNewNote(lesson, findNotesForLesson(notes, lesson).length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lesson, lang]);
 
   // Esc closes cleanly and flushes unsaved edits
   useEffect(() => {
@@ -203,7 +216,7 @@ export function LessonNoteDrawer({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
+        if (dirtyRef.current && (content.trim() || photoIds.length > 0 || isSavedNote)) {
           persistCurrentNote();
         }
         onClose();
@@ -212,7 +225,7 @@ export function LessonNoteDrawer({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lesson, title, content, linkedTestId, photoIds, existingNote, onClose]);
+  }, [lesson, noteId, title, content, linkedTestId, photoIds, isSavedNote, onClose]);
 
   const subjectTests = useMemo(() => {
     if (!lesson) return [];
@@ -272,6 +285,34 @@ export function LessonNoteDrawer({
     return record.id;
   };
 
+  const flushIfDirty = () => {
+    if (dirtyRef.current && (content.trim() || photoIds.length > 0 || isSavedNote)) {
+      persistCurrentNote();
+    }
+  };
+
+  const handleStartNewNote = () => {
+    const wasUnsaved = !isSavedNote;
+    const willSaveCurrent =
+      wasUnsaved && dirtyRef.current && (content.trim().length > 0 || photoIds.length > 0);
+    flushIfDirty();
+    resetToNewNote(lesson, lessonNotes.length + (willSaveCurrent ? 1 : 0));
+  };
+
+  const handleSelectSavedNote = (target: SubjectNote) => {
+    if (target.id === noteId) return;
+    flushIfDirty();
+    dirtyRef.current = false;
+    setNoteId(target.id);
+    setTitle(target.title);
+    setContent(target.content);
+    setLinkedTestId(target.linkedTestId || '');
+    setPhotoIds(target.photoIds || []);
+    setViewMode('edit');
+    setSavedLabel(null);
+    setCardsCreatedCount(null);
+  };
+
   const appendSnippet = (snippet: string) => {
     const prefix = content.trim().length > 0 ? `${content.trimEnd()}\n\n` : '';
     const next = `${prefix}${snippet}`;
@@ -295,7 +336,7 @@ export function LessonNoteDrawer({
   };
 
   const handleDelete = () => {
-    if (!existingNote && !notes.some((n) => n.id === noteId)) {
+    if (!isSavedNote) {
       onClose();
       return;
     }
@@ -355,7 +396,7 @@ export function LessonNoteDrawer({
       <div className="w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-start justify-between gap-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
               <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
               <span className="font-semibold text-sky-700 dark:text-sky-400 truncate">
@@ -390,7 +431,7 @@ export function LessonNoteDrawer({
                 dirtyRef.current = true;
               }}
               onBlur={() => {
-                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
+                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || isSavedNote)) {
                   persistCurrentNote();
                 }
               }}
@@ -401,9 +442,7 @@ export function LessonNoteDrawer({
           <button
             type="button"
             onClick={() => {
-              if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
-                persistCurrentNote();
-              }
+              flushIfDirty();
               onClose();
             }}
             aria-label={tr(lang, 'Zamknij', 'Close')}
@@ -412,6 +451,45 @@ export function LessonNoteDrawer({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Existing notes switcher bar for this lesson (shown only if notes already exist for this date) */}
+        {lessonNotes.length > 0 && (
+          <div className="px-5 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/40 flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={handleStartNewNote}
+              className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap transition-colors ${
+                !isSavedNote
+                  ? 'bg-sky-600 border-sky-600 text-white'
+                  : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:border-sky-500'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{tr(lang, 'Nowa notatka', 'New Note')}</span>
+            </button>
+
+            <span className="text-slate-300 dark:text-zinc-700 select-none shrink-0">|</span>
+
+            {lessonNotes.map((saved) => {
+              const active = saved.id === noteId;
+              return (
+                <button
+                  key={saved.id}
+                  type="button"
+                  onClick={() => handleSelectSavedNote(saved)}
+                  className={`min-h-[32px] max-w-[200px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                    active
+                      ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-200 font-semibold'
+                      : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  <FileText className="w-3 h-3 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span className="truncate">{saved.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Live In-Class Timer Strip (always visible while taking notes during class) */}
         {liveClassTimer && liveClassTimer.mode !== 'idle' && (
@@ -629,7 +707,7 @@ export function LessonNoteDrawer({
                 dirtyRef.current = true;
               }}
               onBlur={() => {
-                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || existingNote)) {
+                if (dirtyRef.current && (content.trim() || photoIds.length > 0 || isSavedNote)) {
                   persistCurrentNote();
                 }
               }}
@@ -668,7 +746,7 @@ export function LessonNoteDrawer({
                 onChange={(e) => {
                   const val = e.target.value;
                   setLinkedTestId(val);
-                  if (content.trim() || photoIds.length > 0 || existingNote) {
+                  if (content.trim() || photoIds.length > 0 || isSavedNote) {
                     persistCurrentNote(title, content, val, photoIds);
                   }
                 }}
@@ -745,7 +823,7 @@ export function LessonNoteDrawer({
               {tr(lang, 'Udostępnij QR', 'Share QR')}
             </button>
 
-            {(existingNote || notes.some((n) => n.id === noteId)) && (
+            {isSavedNote && (
               <button
                 type="button"
                 onClick={handleDelete}
