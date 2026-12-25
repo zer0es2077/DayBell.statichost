@@ -40,7 +40,8 @@ export function isValidDiscordChannelId(value: string): boolean {
 export async function fetchDiscordServerStatus(): Promise<DiscordServerStatus> {
   try {
     const res = await fetch('/api/discord/status', { method: 'GET', cache: 'no-store' });
-    if (!res.ok) {
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
       return {
         available: false,
         configured: false,

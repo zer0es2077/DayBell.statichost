@@ -258,7 +258,7 @@ export function ClassTimerOverlay({
                 onClick={() =>
                   onOpenBooks(
                     timer.currentLesson?.subject ||
-                      (!isBreak ? timer.title : timer.nextLesson?.subject),
+                      (isBreak ? timer.nextLesson?.subject : undefined),
                   )
                 }
                 className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"

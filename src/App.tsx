@@ -242,7 +242,7 @@ export default function App() {
   const [todayYmd, setTodayYmd] = useState<string>(() => getTodayYmd());
   const defaultWeekStart = useMemo(() => getMondayYmd(todayYmd), [todayYmd]);
 
-  // 0: Today, 1: Schedule, 2: Study, 3: Bag, 4: Settings
+  // 0: Today, 1: Schedule, 2: Study, 3: Bag, 4: Books, 5: Settings
   const savedNav = useMemo(() => {
     const raw = readStorage<{
       activePage?: number;
@@ -299,6 +299,15 @@ export default function App() {
   }, []);
 
   const [activePage, setActivePage] = useState<PageIndex>(savedNav.page);
+  const lastNonSettingsPageRef = useRef<PageIndex>(savedNav.page === 5 ? 0 : savedNav.page);
+  useEffect(() => {
+    if (activePage !== 5) {
+      lastNonSettingsPageRef.current = activePage;
+    }
+  }, [activePage]);
+  const handleToggleSettingsPage = useCallback(() => {
+    setActivePage((prev) => (prev === 5 ? lastNonSettingsPageRef.current : 5));
+  }, []);
   const [feedDate, setFeedDate] = useState<string>(savedNav.restoredFeedDate);
   const [scheduleSubView, setScheduleSubView] = useState<ScheduleSubView>(savedNav.subView);
   const [studySubTab, setStudySubTab] = useState<StudySubTab>('focus');
@@ -3172,6 +3181,7 @@ export default function App() {
   const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) return;
     if (
+      activePage === 5 ||
       activeLessonNoteSlot ||
       arcadeOpen ||
       studyDecoyOpen ||
@@ -3180,7 +3190,13 @@ export default function App() {
       quickActionSheetOpen ||
       quickAddSheetOpen ||
       importModalOpen ||
-      pendingLibrusReview
+      pendingLibrusReview ||
+      sharePackPayload ||
+      incomingSharePack ||
+      pasteDropOpen ||
+      activeNotesTestId ||
+      aiCatchUpModal.open ||
+      questCaptureModal.open
     ) {
       touchStartRef.current = null;
       return;
@@ -3199,7 +3215,7 @@ export default function App() {
   const handleTouchEnd = (e: TouchEvent<HTMLElement>) => {
     const start = touchStartRef.current;
     touchStartRef.current = null;
-    if (!start || start.ignore || e.changedTouches.length !== 1) return;
+    if (!start || start.ignore || activePage === 5 || e.changedTouches.length !== 1) return;
 
     const dx = e.changedTouches[0].clientX - start.x;
     const dy = e.changedTouches[0].clientY - start.y;
@@ -3860,7 +3876,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActivePage(5)}
+            onClick={handleToggleSettingsPage}
             aria-label={tr(lang, 'Ustawienia', 'Settings')}
             aria-pressed={activePage === 5}
             title={tr(lang, 'Ustawienia', 'Settings')}
@@ -3939,7 +3955,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActivePage(5)}
+            onClick={handleToggleSettingsPage}
             aria-label={tr(lang, 'Ustawienia', 'Settings')}
             aria-pressed={activePage === 5}
             className={`h-10 w-10 inline-flex items-center justify-center rounded-xl transition-colors ${

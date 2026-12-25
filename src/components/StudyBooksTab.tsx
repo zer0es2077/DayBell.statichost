@@ -143,7 +143,7 @@ export function StudyBooksTab({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [subjectFilter, setSubjectFilter] = useState<string>(initialSubjectFilter || 'ALL');
+  const [subjectFilter, setSubjectFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | DigitalBookCategory>('ALL');
   const [todayOnly, setTodayOnly] = useState(false);
 
@@ -207,14 +207,6 @@ export function StudyBooksTab({
     void loadLibrary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (initialSubjectFilter) {
-      setSubjectFilter(initialSubjectFilter);
-      setTodayOnly(false);
-      onConsumeInitialSubject?.();
-    }
-  }, [initialSubjectFilter, onConsumeInitialSubject]);
 
   // Cache cover object URLs by book id + Blob reference so page-turn saves never flicker or leak
   useEffect(() => {
@@ -288,6 +280,15 @@ export function StudyBooksTab({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pl'));
   }, [subjects, books, liveClassTimer?.currentLesson?.subject]);
+
+  useEffect(() => {
+    if (initialSubjectFilter) {
+      const matched = allSubjects.find((s) => subjectMatches(s, initialSubjectFilter));
+      setSubjectFilter(matched || 'ALL');
+      setTodayOnly(false);
+      onConsumeInitialSubject?.();
+    }
+  }, [initialSubjectFilter, allSubjects, onConsumeInitialSubject]);
 
   const todayBooksCount = useMemo(() => {
     if (todaySubjects.length === 0) return 0;
@@ -458,7 +459,10 @@ export function StudyBooksTab({
         });
       }
 
-      const nextList = [created, ...books];
+      const nextList = [created, ...books].sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return (b.lastOpenedAt || b.updatedAt).localeCompare(a.lastOpenedAt || a.updatedAt);
+      });
       setBooks(nextList);
       setStats(await getBookVaultStats(nextList));
       setComposerOpen(false);

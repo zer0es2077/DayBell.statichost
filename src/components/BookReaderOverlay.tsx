@@ -271,6 +271,11 @@ export function BookReaderOverlay({
     if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
       persistSplitNote(noteTitle, noteContent);
     }
+    if (!loading && currentPage !== book.lastPage) {
+      void updateDigitalBook(book.id, { lastPage: currentPage })
+        .then((updated) => onBookUpdated(updated))
+        .catch(() => {});
+    }
     onClose();
   };
 
@@ -1243,7 +1248,7 @@ export function BookReaderOverlay({
 
                 <button
                   type="button"
-                  disabled={currentPage + pageStep - 1 >= pages.length && currentPage >= pages.length}
+                  disabled={currentPage + pageStep - 1 >= pages.length}
                   onClick={() =>
                     setCurrentPage((p) => Math.min(Math.max(1, pages.length), p + pageStep))
                   }
@@ -1273,7 +1278,9 @@ export function BookReaderOverlay({
               <button
                 type="button"
                 onClick={() => {
-                  if (noteContent.trim()) persistSplitNote();
+                  if (noteDirtyRef.current && (noteContent.trim() || activeNoteIdRef.current !== '__new__')) {
+                    persistSplitNote();
+                  }
                   setSplitNotesOpen(false);
                 }}
                 aria-label={tr(lang, 'Zamknij panel notatek', 'Close notes panel')}
