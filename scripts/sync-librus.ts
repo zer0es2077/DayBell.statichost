@@ -9,11 +9,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+function writeGithubOutput(key: string, value: string): void {
+  const outputPath = process.env.GITHUB_OUTPUT;
+  if (!outputPath) return;
+  try {
+    fs.appendFileSync(outputPath, `${key}=${value}\n`, 'utf8');
+  } catch {
+    // Ignore if GITHUB_OUTPUT is not writable locally
+  }
+}
+
 async function main() {
   const login = process.env.LIBRUS_LOGIN?.trim() ?? '';
-  const password = process.env.LIBRUS_PASSWORD ?? '';
+  const password = (process.env.LIBRUS_PASSWORD ?? '').replace(/[\r\n]+$/, '');
   const passphrase = process.env.DAYBELL_SYNC_PASSPHRASE?.trim() ?? '';
-  const eventName = process.env.GITHUB_EVENT_NAME ?? '';
 
   const missing: string[] = [];
   if (!login) missing.push('LIBRUS_LOGIN');
@@ -21,18 +30,17 @@ async function main() {
   if (!passphrase) missing.push('DAYBELL_SYNC_PASSPHRASE');
 
   if (missing.length > 0) {
-    const msg = `[daybell-sync] Missing secrets: ${missing.join(', ')}. Make sure they are added under Repository secrets (not Environment secrets).`;
-    if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
-      console.error(msg);
-      process.exit(1);
-    }
-    console.log(`${msg} Skipping Librus sync for this code-push build.`);
+    const msg = `[daybell-sync] Missing secrets: ${missing.join(', ')}. Add them under Settings -> Secrets and variables -> Actions -> Repository secrets to enable automatic Librus sync.`;
+    console.log(`::warning::${msg} Skipping Librus sync.`);
+    writeGithubOutput('synced', 'false');
     return;
   }
 
   if (passphrase.length < 8) {
-    console.error('[daybell-sync] DAYBELL_SYNC_PASSPHRASE must be at least 8 characters.');
-    process.exit(1);
+    const msg = '[daybell-sync] DAYBELL_SYNC_PASSPHRASE must be at least 8 characters.';
+    console.log(`::warning::${msg} Skipping Librus sync.`);
+    writeGithubOutput('synced', 'false');
+    return;
   }
 
   console.log('[daybell-sync] Connecting to Librus Synergia...');
@@ -47,6 +55,7 @@ async function main() {
   fs.mkdirSync(publicDir, { recursive: true });
   const outPath = path.join(publicDir, 'librus-sync.enc.json');
   fs.writeFileSync(outPath, `${JSON.stringify(encrypted, null, 2)}\n`, 'utf8');
+  writeGithubOutput('synced', 'true');
 
   // Never log personal school text or credentials — log counts only
   console.log(
@@ -55,6 +64,9 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[daybell-sync] Failed:', err instanceof Error ? err.message : 'Unknown error');
-  process.exit(1);
+  const message = err instanceof Error ? err.message : 'Unknown error';
+  writeGithubOutput('synced', 'false');
+  console.log(
+    `::warning::[daybell-sync] Librus sync skipped (${message}). Continuing without failing deployment.`,
+  );
 });

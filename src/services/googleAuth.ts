@@ -1,12 +1,12 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, type FirebaseOptions } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive.appdata',
@@ -17,8 +17,41 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
 ];
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
+const configModules = import.meta.glob<FirebaseOptions>('../../firebase-applet-config.json', {
+  eager: true,
+  import: 'default',
+});
+
+function resolveFirebaseConfig(): FirebaseOptions | null {
+  const fileConfig = Object.values(configModules)[0];
+  if (fileConfig?.apiKey && fileConfig?.authDomain && fileConfig?.projectId) {
+    return fileConfig;
+  }
+
+  const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+  const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN;
+  const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+  if (envApiKey && envAuthDomain && envProjectId) {
+    return {
+      apiKey: envApiKey,
+      authDomain: envAuthDomain,
+      projectId: envProjectId,
+      appId: import.meta.env.VITE_FIREBASE_APP_ID,
+      storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    };
+  }
+
+  return null;
+}
+
+const resolvedConfig = resolveFirebaseConfig();
+const app = resolvedConfig
+  ? getApps().length > 0
+    ? getApp()
+    : initializeApp(resolvedConfig)
+  : null;
+const auth: Auth | null = app ? getAuth(app) : null;
 
 function createGoogleProvider(forceConsent = false): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
@@ -39,6 +72,11 @@ export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthNeedsSignIn?: (user: User | null) => void,
 ) {
+  if (!auth) {
+    cachedAccessToken = null;
+    onAuthNeedsSignIn?.(null);
+    return () => {};
+  }
   return onAuthStateChanged(auth, (user) => {
     if (user) {
       if (cachedAccessToken) {
@@ -57,6 +95,11 @@ export function initGoogleAuth(
 export async function googleSignIn(options?: {
   forceConsent?: boolean;
 }): Promise<{ user: User; accessToken: string }> {
+  if (!auth) {
+    throw new Error(
+      'Google Sign-In is not configured for this deployment. Add firebase-applet-config.json or VITE_FIREBASE_* environment variables.',
+    );
+  }
   try {
     isSigningIn = true;
     const provider = createGoogleProvider(Boolean(options?.forceConsent));
@@ -98,6 +141,8 @@ export function clearGoogleAccessToken() {
 }
 
 export async function googleLogout(): Promise<void> {
-  await auth.signOut();
+  if (auth) {
+    await auth.signOut();
+  }
   cachedAccessToken = null;
 }

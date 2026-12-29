@@ -17,11 +17,13 @@ permissions:
 
 concurrency:
   group: 'pages'
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.deploy_gate.outputs.should_deploy }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,27 +33,45 @@ jobs:
         with:
           node-version: 22
 
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Sync Librus Synergia (Encrypted)
+        id: librus_sync
         env:
           LIBRUS_LOGIN: ${{ secrets.LIBRUS_LOGIN }}
           LIBRUS_PASSWORD: ${{ secrets.LIBRUS_PASSWORD }}
           DAYBELL_SYNC_PASSPHRASE: ${{ secrets.DAYBELL_SYNC_PASSPHRASE }}
-        run: npx tsx scripts/sync-librus.ts
+        run: node scripts/sync-librus.ts
+
+      - name: Determine whether to build and deploy
+        id: deploy_gate
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "${{ steps.librus_sync.outputs.synced }}" = "true" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build static app
+        if: steps.deploy_gate.outputs.should_deploy == 'true'
         env:
           NODE_ENV: production
-        run: npm run build
+        run: |
+          npm run build
+          touch dist/.nojekyll
 
       - name: Upload GitHub Pages artifact
+        if: steps.deploy_gate.outputs.should_deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
   deploy:
+    if: needs.build.outputs.should_deploy == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
